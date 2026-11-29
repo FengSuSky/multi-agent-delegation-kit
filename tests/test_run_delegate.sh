@@ -500,4 +500,72 @@ assert_eq "agy fallback is never launched" "0" "$(call_count agy)"
 assert_contains "reason comes from the result's errors" "Reached maximum budget (\$1)" "$(report attempts 0 reason)"
 assert_not_contains "the stderr warning no longer stands in for the cause" "unrecognized_model" "$(report attempts 0 reason)"
 
+echo "session id, dispatch protocol and startup trims"
+flag_value_passed_to_claude() { # <flag> -> the argument following <flag> in the last claude call
+  grep -A1 -x -- "$1" "${LOGS}/claude.argv" 2>/dev/null | tail -n 1
+}
+FIXED_UUID="3f2a9c1e-7b4d-4e8a-9c0f-1a2b3c4d5e6f"
+
+it "passes a pre-allocated session id to Claude Code and keeps the session on disk"
+: > "$USER_CFG_FILE"
+run_delegate --role coder --fallback none --session-id "$FIXED_UUID"
+assert_eq "exit status" "0" "$RUN_RC"
+assert_eq "session id passed to claude" "$FIXED_UUID" "$(flag_value_passed_to_claude --session-id)"
+assert_not_contains "the session stays on disk for a later --resume" "--no-session-persistence" "$(claude_argv)"
+
+it "lets --resume win over a pre-allocated session id"
+run_delegate --role coder --fallback none --session-id "$FIXED_UUID" --resume older-session
+assert_eq "resume is passed" "older-session" "$(flag_value_passed_to_claude --resume)"
+assert_not_contains "the resumed session already carries its ID" "--session-id" "$(claude_argv)"
+
+it "starts a fallback channel on a fresh session instead of the pre-allocated id"
+# `glm` is coder's own channel (claude:sonnet) and would be skipped; `glm-opus` is a different one.
+export STUB_CLAUDE_FAIL_CALLS=1
+run_delegate --role coder --fallback glm-opus --session-id "$FIXED_UUID"
+unset STUB_CLAUDE_FAIL_CALLS
+assert_eq "exit status" "0" "$RUN_RC"
+assert_eq "claude launched twice" "2" "$(call_count claude)"
+assert_contains "the primary call got the pre-allocated id" "--session-id ${FIXED_UUID}" "$(sed -n '1p' "${LOGS}/claude.calls")"
+assert_not_contains "the fallback call claims no pre-allocated id" "--session-id" "$(claude_argv)"
+
+it "appends the non-interactive dispatch protocol to Claude Code by default"
+run_delegate --role coder --fallback none
+assert_contains "the protocol rides on --append-system-prompt" "--append-system-prompt" "$(claude_argv)"
+assert_contains "it says the run is unattended" "Non-interactive dispatch protocol" "$(claude_argv)"
+assert_contains "it forbids clarifying questions" "Never ask a clarifying question" "$(claude_argv)"
+assert_contains "it says to take the safest assumption" "safest reasonable assumption" "$(claude_argv)"
+assert_contains "it says to finish the rest after a denied tool" "complete every other part of the task" "$(claude_argv)"
+assert_contains "and to report the denial" "report exactly what was blocked" "$(claude_argv)"
+assert_contains "done status" "STATUS: done" "$(claude_argv)"
+assert_contains "partial status" "STATUS: partial" "$(claude_argv)"
+assert_contains "blocked status" "STATUS: blocked" "$(claude_argv)"
+assert_not_contains "the protocol stays out of the brief on stdin" "STATUS:" "$(cat "${LOGS}/claude.stdin")"
+
+it "skips the dispatch protocol with --no-dispatch-protocol"
+run_delegate --role coder --fallback none --no-dispatch-protocol
+assert_not_contains "no system prompt is appended" "--append-system-prompt" "$(claude_argv)"
+
+it "skips the dispatch protocol when DELEGATE_DISPATCH_PROTOCOL is 0 in the environment"
+only_proxy_env ""
+RUN_ENV+=("DELEGATE_DISPATCH_PROTOCOL=0")
+run_delegate --role coder --fallback none
+assert_not_contains "no system prompt is appended" "--append-system-prompt" "$(claude_argv)"
+
+it "does not pass the Claude Code protocol to another harness"
+run_delegate --role fast --fallback none
+assert_not_contains "agy gets no appended system prompt" "--append-system-prompt" "$(agy_argv)"
+
+it "passes --disable-slash-commands to Claude Code with --no-skills"
+run_delegate --role coder --fallback none --no-skills
+assert_contains "skills and commands stay unloaded" "--disable-slash-commands" "$(claude_argv)"
+
+it "passes --strict-mcp-config to Claude Code with --strict-mcp"
+run_delegate --role coder --fallback none --strict-mcp
+assert_contains "only --mcp-config servers are connected" "--strict-mcp-config" "$(claude_argv)"
+
+it "leaves both startup trims off unless asked"
+run_delegate --role coder --fallback none
+assert_not_contains "no --disable-slash-commands" "--disable-slash-commands" "$(claude_argv)"
+assert_not_contains "no --strict-mcp-config" "--strict-mcp-config" "$(claude_argv)"
+
 finish

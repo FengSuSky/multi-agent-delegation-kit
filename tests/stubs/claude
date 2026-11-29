@@ -7,6 +7,12 @@ env | grep -i -E '^(https?_proxy|all_proxy|no_proxy)=' | sort > "${STUB_LOG_DIR}
 # The real CLI reads its prompt from stdin under -p; record what actually arrived there.
 cat > "${STUB_LOG_DIR}/claude.stdin"
 
+# The first $STUB_CLAUDE_FAIL_CALLS calls fail the way Claude Code does against a dead endpoint.
+if [[ "$(wc -l < "${STUB_LOG_DIR}/claude.calls" | tr -d ' ')" -le "${STUB_CLAUDE_FAIL_CALLS:-0}" ]]; then
+  printf '%s\n' '{"type":"result","subtype":"success","is_error":true,"result":"API Error: Connection refused"}'
+  exit 1
+fi
+
 case "${STUB_CLAUDE_MODE:-ok}" in
   ok)
     # What `claude -p --output-format stream-json --verbose` prints: init, one assistant event per

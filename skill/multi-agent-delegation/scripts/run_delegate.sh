@@ -28,8 +28,15 @@ Options:
   --timeout <dur>        AGY print timeout (default: from config or 300s)
   --resume <session_id>  Resume an existing session/conversation ID to reuse context & cache
   --keep-session         Keep Claude Code session on disk so follow-up turns can use --resume
+  --session-id <uuid>    Pre-allocated Claude Code session ID; keeps the session on disk so a run
+                         that timed out can be continued with --resume <uuid> (ignored with --resume)
   --fallback <targets>   Channels to try next on error/quota/disabled, comma-separated in order
                          (default: from config or fast; 'none' to disable)
+  --no-dispatch-protocol  Do not append the non-interactive dispatch protocol to Claude Code (no
+                         clarifying questions, safest assumption, final line STATUS: done|partial|
+                         blocked); DELEGATE_DISPATCH_PROTOCOL=0 in the environment does the same
+  --no-skills            Claude Code loads no skills or commands (--disable-slash-commands)
+  --strict-mcp           Claude Code connects only the MCP servers of --mcp-config (--strict-mcp-config)
   --show-config          Print effective merged config (project > user > defaults) for --dir (default: .) and exit
   --resolve-only         Resolve target (--role/--preset) to harness/model/endpoint as JSON without executing
   --progress <out.json>  Report whether the run behind <out.json> is still alive and how far it has got, then exit
@@ -56,7 +63,11 @@ CLI_EFFORT=""
 CLI_MAX_BUDGET=""
 CLI_TIMEOUT=""
 RESUME_ID=""
+SESSION_ID=""
 KEEP_SESSION="0"
+CLI_DISPATCH_PROTOCOL=""
+NO_SKILLS="0"
+STRICT_MCP="0"
 CLI_FALLBACK=""
 SHOW_CONFIG="0"
 RESOLVE_ONLY="0"
@@ -75,7 +86,11 @@ while [[ $# -gt 0 ]]; do
     --timeout) CLI_TIMEOUT="$2"; shift 2 ;;
     --resume) RESUME_ID="$2"; KEEP_SESSION="1"; shift 2 ;;
     --keep-session) KEEP_SESSION="1"; shift 1 ;;
+    --session-id) SESSION_ID="$2"; KEEP_SESSION="1"; shift 2 ;;
     --fallback) CLI_FALLBACK="$2"; shift 2 ;;
+    --no-dispatch-protocol) CLI_DISPATCH_PROTOCOL="0"; shift 1 ;;
+    --no-skills) NO_SKILLS="1"; shift 1 ;;
+    --strict-mcp) STRICT_MCP="1"; shift 1 ;;
     --show-config) SHOW_CONFIG="1"; shift 1 ;;
     --resolve-only) RESOLVE_ONLY="1"; shift 1 ;;
     --progress) PROGRESS_OUT="$2"; shift 2 ;;
@@ -219,6 +234,20 @@ HEARTBEAT_INTERVAL="${DELEGATE_HEARTBEAT_INTERVAL:-30}"
 FALLBACK="${CLI_FALLBACK:-${DELEGATE_DEFAULT_FALLBACK:-fast}}"
 DISABLED_HARNESSES="${DELEGATE_DISABLED_HARNESSES:-}"
 DISABLED_PRESETS="${DELEGATE_DISABLED_PRESETS:-}"
+
+# load_config.sh drops every key outside its whitelist, so this switch arrives through the environment.
+DISPATCH_PROTOCOL="${CLI_DISPATCH_PROTOCOL:-${DELEGATE_DISPATCH_PROTOCOL:-1}}"
+case "$(printf '%s' "$DISPATCH_PROTOCOL" | tr '[:upper:]' '[:lower:]')" in
+  0|false|no|off) DISPATCH_PROTOCOL="0" ;;
+  *) DISPATCH_PROTOCOL="1" ;;
+esac
+
+# Nobody answers a question in print mode, so an unattended agent has to decide by itself and end
+# with a line the orchestrator can check.
+DISPATCH_PROMPT='Non-interactive dispatch protocol: an orchestrator started you unattended with -p and nobody will answer before you finish.
+- Never ask a clarifying question and never wait for input. Take the safest reasonable assumption, state it in one line, and continue.
+- If a tool call is denied or a command cannot run, do not retry it in a loop: complete every other part of the task and report exactly what was blocked.
+- End your final message with exactly one status line: STATUS: done (every acceptance criterion met), STATUS: partial (some done; list what remains) or STATUS: blocked (nothing useful could be done; say why).'
 
 MODEL_HYDROGEN_LOW="${DELEGATE_MODEL_HYDROGEN_LOW:-gemini-4-hydrogen-low}"
 MODEL_HYDROGEN="${DELEGATE_MODEL_HYDROGEN:-gemini-4-hydrogen-medium}"
@@ -375,6 +404,7 @@ if [[ "${ENABLED[0]}" != "$TARGET" ]]; then
   ROUTED_FROM="$TARGET"
   TARGET="${ENABLED[0]}"
   RESUME_ID=""
+  SESSION_ID=""
 fi
 resolve_target "$TARGET"
 
@@ -674,6 +704,11 @@ ${prompt}"
       [[ -n "$MAX_BUDGET" ]] && args+=(--max-budget-usd "$MAX_BUDGET")
       [[ "$KEEP_SESSION" == "0" ]] && args+=(--no-session-persistence)
       [[ -n "$resume_id" ]] && args+=(--resume "$resume_id")
+      # A resumed session already carries its ID; a pre-allocated one only names a session that starts here.
+      [[ -z "$resume_id" && -n "$SESSION_ID" ]] && args+=(--session-id "$SESSION_ID")
+      [[ "$DISPATCH_PROTOCOL" == "1" ]] && args+=(--append-system-prompt "$DISPATCH_PROMPT")
+      [[ "$NO_SKILLS" == "1" ]] && args+=(--disable-slash-commands)
+      [[ "$STRICT_MCP" == "1" ]] && args+=(--strict-mcp-config)
 
       local env_prefix=()
       if [[ -n "$base_url" ]]; then
@@ -913,8 +948,9 @@ for candidate in "${ENABLED[@]}"; do
   run_resolved "$RES_HARNESS" "$RES_MODEL" "$RES_MODE" "$RES_BASE_URL" "$RES_API_KEY_ENV" "$RESUME_ID" "$ABS_OUT" "$ERR_LOG" "$candidate"
   LAST_RC=$?
   set -e
-  # Only the primary target may resume an earlier session; a fallback starts fresh.
+  # Only the primary target may resume an earlier session or claim a pre-allocated ID; a fallback starts fresh.
   RESUME_ID=""
+  SESSION_ID=""
   cat "$ERR_LOG" >&2 || true
 
   # Exit status 1 means the result is acceptable; 0 means fallbackable error; 2 means non-fallback error.

@@ -175,3 +175,13 @@ multi-agent-delegation-kit/
    - 运行 `bash ~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh --role coder --resolve-only` 确认角色解析正确；
    - 引导用户按需微调 `~/.config/multi-agent-delegation/{config.env,overrides.md}`，提示开启新会话即可生效（AGY 的规则与 Hook 只对新开的会话生效）。
 5. **改动套件后**：运行 `bash tests/run_tests.sh`，全部通过再安装。
+
+---
+
+## 七、生态集成：接入 Gemini Desktop App
+
+本套件本身面向命令行与支持 Skill/Hook 的 Agent（AGY / Claude Code / Cursor），可完全独立使用。
+
+如果你同时使用 **Gemini Mac Desktop App**，希望把本套件的 `run_delegate.sh` 作为本地 MCP 工具暴露给 Gemini（获得异步任务启动/轮询/取消、目录与并发白名单、Git worktree 隔离及用量日志等能力），可配合下游适配项目：
+
+- **[gemini-delegate-mcp](https://github.com/FengSuSky/gemini-delegate-mcp)**：默认调用 `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh`。先按本 README 完成套件安装，再配置该 MCP 服务即可。

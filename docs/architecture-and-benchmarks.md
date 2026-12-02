@@ -66,6 +66,7 @@
   - `--effort <low|medium|high|xhigh|max>`（按难度控思考深度）
   - `--exclude-dynamic-system-prompt-sections`（提升跨目录 Prompt Cache 命中率）
   - `--no-session-persistence`（一次性杂活不污染历史；多轮复用时改传 `--keep-session` + `--resume <id>`）
+  - `--disable-slash-commands` / `--strict-mcp-config`（启动裁剪；在 `config.env` 写 `DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1` 即可默认生效，无需每次挂命令行）
 
 ### 2. AGY (`agy`)
 - `-p` 必须放在命令最后；工作目录必须在 `$HOME` 下（`/tmp` 写文件会被拒）；务必带 `--print-timeout` 防网络抖动挂起。
@@ -105,3 +106,4 @@ bash ./install.sh --profile agy-neon-claude --with-prompts --with-hooks
 - `--with-prompts`：把 `prompts/AGENTS.md` / `prompts/CLAUDE.md` 安装到 `~/.gemini/AGENTS.md` / `~/.claude/CLAUDE.md`（已有文件先备份为 `.bak.<ts>`）。
 - `--with-hooks`：安装 AGY PreToolUse 守卫 Hook，用机制拦住原生 `self` / `inherit` / `flash` 子代理。
 - **短命令 `delegate`**：`install.sh` 创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链；脚本逐级解析软链定位真实目录，`delegate --role coder ...` 与长命令等价，未安装时回退 `bash ~/.agents/.../run_delegate.sh`。
+- **日常最简调用**：`delegate --role coder --brief <brief.md> --out <out.json>`；`--dir` 默认 `.`（当前目录），仅在跨目录 / 多任务 `git worktree` 时显式传 `--dir <path>`；简报与输出优先放当前项目目录内（如 `.runtime/` 等忽略目录，或相对路径），非项目目录或需避免污染工作区时才放 `<artifactDirectoryPath>/scratch/`。

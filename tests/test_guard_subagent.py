@@ -35,7 +35,7 @@ class HookTestCase(unittest.TestCase):
         self.user_config.parent.mkdir(parents=True)
         self.user_config.write_text("", encoding="utf-8")
 
-    def hook(self, tool_name, args):
+    def hook(self, tool_name, args, cwd=None):
         # Every documented field of a PreToolUse payload, as AGY delivered it in a live session.
         payload = {
             "conversationId": "a86eaacc-3e1c-4a75-af41-e3da91aa1767",
@@ -45,7 +45,7 @@ class HookTestCase(unittest.TestCase):
             "modelName": "gemini-4-neon",
             "lastUserInput": "ship it",
             "hookEventName": "PreToolUse",
-            "cwd": str(self.workspace),
+            "cwd": str(self.workspace) if cwd is None else str(cwd),
             "stepIdx": 4,
             "toolCall": {"id": "call_1", "name": tool_name, "args": args},
         }
@@ -62,8 +62,8 @@ class HookTestCase(unittest.TestCase):
         args.update(overrides)
         return self.hook("invoke_subagent", args)
 
-    def run_command(self, command):
-        return self.hook("run_command", {"CommandLine": command, "WaitMsBeforeAsync": 5000, "toolSummary": "Delegate"})
+    def run_command(self, command, cwd=None):
+        return self.hook("run_command", {"CommandLine": command, "WaitMsBeforeAsync": 5000, "toolSummary": "Delegate"}, cwd=cwd)
 
     def delegation_command(self, *overrides, **options):
         workdir = options.pop("workdir", None)
@@ -84,6 +84,11 @@ class HookTestCase(unittest.TestCase):
     def delegate_command(self, *overrides, **options):
         long_entry = "bash ~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh"
         return self.delegation_command(*overrides, **options).replace(long_entry, "delegate", 1)
+
+    def delegation_command_without_dir(self):
+        return "delegate --role coder --brief {} --out {}".format(
+            self.workspace / "brief.md", self.workspace / "out.json"
+        )
 
     def configure(self, *lines):
         self.user_config.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -298,6 +303,20 @@ class DelegationCommandTest(HookTestCase):
     def test_refuses_a_work_directory_outside_the_workspace_on_the_short_delegate_command(self):
         self.configure("DELEGATE_AUTO_ALLOW_DELEGATE=1")
         self.assertEqual(self.run_command(self.delegate_command(workdir=self.home / "elsewhere")), ASK)
+
+    def test_auto_allows_delegation_without_dir_when_cwd_is_in_the_workspace(self):
+        self.configure("DELEGATE_AUTO_ALLOW_DELEGATE=1")
+        self.assertEqual(self.run_command(self.delegation_command_without_dir()), AUTO_ALLOW)
+
+    def test_refuses_delegation_without_dir_when_cwd_is_outside_the_workspace(self):
+        self.configure("DELEGATE_AUTO_ALLOW_DELEGATE=1")
+        elsewhere = self.home / "elsewhere"
+        elsewhere.mkdir()
+        self.assertEqual(self.run_command(self.delegation_command_without_dir(), cwd=elsewhere), ASK)
+
+    def test_refuses_delegation_without_dir_when_cwd_is_missing(self):
+        self.configure("DELEGATE_AUTO_ALLOW_DELEGATE=1")
+        self.assertEqual(self.run_command(self.delegation_command_without_dir(), cwd=""), ASK)
 
     def test_refuses_a_progress_query_outside_the_workspace_even_when_enabled(self):
         self.configure("DELEGATE_AUTO_ALLOW_DELEGATE=1")

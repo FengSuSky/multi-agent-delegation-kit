@@ -41,4 +41,15 @@ out="$(bash "$LOADER" --json --dir "$FAKE_HOME")"
 assert_contains "preflight timeout default" '"DELEGATE_PREFLIGHT_TIMEOUT": "5"' "$out"
 assert_contains "proxy ensure command default" '"DELEGATE_PROXY_ENSURE_CMD": ""' "$out"
 
+it "exposes the Claude Code startup trim settings with their defaults"
+: > "$USER_CFG"
+out="$(bash "$LOADER" --json --dir "$FAKE_HOME")"
+assert_contains "no-skills default" '"DELEGATE_NO_SKILLS": "0"' "$out"
+assert_contains "strict-mcp default" '"DELEGATE_STRICT_MCP": "0"' "$out"
+
+it "reads the Claude Code startup trim settings from the user config"
+printf '%s\n' 'DELEGATE_NO_SKILLS=1' 'DELEGATE_STRICT_MCP=1' > "$USER_CFG"
+assert_eq "no-skills override" "DELEGATE_NO_SKILLS=1" "$(exported DELEGATE_NO_SKILLS)"
+assert_eq "strict-mcp override" "DELEGATE_STRICT_MCP=1" "$(exported DELEGATE_STRICT_MCP)"
+
 finish

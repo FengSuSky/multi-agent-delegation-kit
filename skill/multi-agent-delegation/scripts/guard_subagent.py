@@ -206,7 +206,8 @@ def is_canonical_delegation(command, settings, cwd, workspace_paths, home, artif
 
     Briefs and output reports may also live under AGY's per-conversation artifact scratch dir, which
     keeps them out of `git status` and out of the permission prompt for writing outside the
-    workspace. --dir stays restricted to the workspace: that is where the delegated agent writes.
+    workspace. An explicit --dir stays restricted to the workspace; when it is omitted the script
+    runs in the agent's cwd, which must then be inside the workspace as well.
     """
     if any(char in SHELL_SYNTAX for char in command):
         return None
@@ -232,6 +233,9 @@ def is_canonical_delegation(command, settings, cwd, workspace_paths, home, artif
 
     dir_roots = workspace_roots(settings, cwd, workspace_paths, home)
     io_roots = dir_roots + artifact_scratch_roots(artifact_dir, home)
+    # cwd is always one of dir_roots, so the no --dir case has to be checked against the declared
+    # workspace paths (plus scratch) alone: the agent's cwd may itself be outside them.
+    declared_roots = workspace_roots(settings, None, workspace_paths, home, include_cwd=False)
 
     def inside_roots(text, roots):
         candidate = resolved_path(text, cwd, home)
@@ -246,9 +250,10 @@ def is_canonical_delegation(command, settings, cwd, workspace_paths, home, artif
         return None
     if (options.get("--role") or options.get("--preset")) not in ROLE_VALUES:
         return None
-    if "--dir" not in options:
-        return None
-    if not inside_roots(options["--dir"], dir_roots):
+    if "--dir" in options:
+        if not inside_roots(options["--dir"], dir_roots):
+            return None
+    elif not cwd or not inside_roots(".", declared_roots):
         return None
     for flag in ("--brief", "--out"):
         if flag in options and not inside_roots(options[flag], io_roots):
@@ -267,9 +272,12 @@ def artifact_scratch_roots(artifact_dir, home):
     return [(resolved / "scratch").resolve()]
 
 
-def workspace_roots(settings, cwd, workspace_paths, home):
+def workspace_roots(settings, cwd, workspace_paths, home, include_cwd=True):
     roots = []
-    for path in list(workspace_paths) + [cwd]:
+    candidates = list(workspace_paths)
+    if include_cwd:
+        candidates.append(cwd)
+    for path in candidates:
         resolved = resolved_path(path, None, home)
         if resolved is not None:
             roots.append(resolved)

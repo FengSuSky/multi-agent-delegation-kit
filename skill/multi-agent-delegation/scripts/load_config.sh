@@ -181,6 +181,9 @@ DEFAULTS = {
     "DELEGATE_DEFAULT_EFFORT": "high",
     "DELEGATE_DEFAULT_MAX_BUDGET": "none",
     "DELEGATE_DEFAULT_TIMEOUT": "300s",
+    # Claude Code startup trims: 1 skips plugin skills/commands or restricts MCP connections.
+    "DELEGATE_NO_SKILLS": "0",
+    "DELEGATE_STRICT_MCP": "0",
     # Preflight: seconds to wait for the endpoint (0 disables); optional command that brings a
     # loopback proxy or tunnel back when it is down.
     "DELEGATE_PREFLIGHT_TIMEOUT": "5",
@@ -331,6 +334,8 @@ for k in [
     "DELEGATE_DEFAULT_EFFORT",
     "DELEGATE_DEFAULT_MAX_BUDGET",
     "DELEGATE_DEFAULT_TIMEOUT",
+    "DELEGATE_NO_SKILLS",
+    "DELEGATE_STRICT_MCP",
     "DELEGATE_PREFLIGHT_TIMEOUT",
     "DELEGATE_PROXY_ENSURE_CMD",
     "DELEGATE_HEARTBEAT_INTERVAL",

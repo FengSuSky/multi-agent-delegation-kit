@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: run_delegate.sh (--role <role> | --preset <preset>) --dir <workdir> --brief <file> --out <out.json> [options]
+Usage: run_delegate.sh (--role <role> | --preset <preset>) --brief <file> --out <out.json> [options]
 
 Universal Roles (recommended, vendor-agnostic, customizable via config.env / profiles):
   scout          Read-only code map, log/report root-cause & large diff summary (no stateful/networked tests)
@@ -22,6 +22,8 @@ Legacy Presets (backward compatible):
   opus-plan      AGY claude-opus-5-5-medium --mode plan
 
 Options:
+  --dir <path>           Target working directory (default: .; pass it only for a worktree or a
+                         run in another directory)
   --test-cmd <cmd>       Test command prefixes Claude Code may run, comma-separated (default: from config or python3)
   --effort <level>       Claude Code reasoning effort: low|medium|high|xhigh|max (default: from config or high)
   --max-budget <usd>     Claude Code max budget in USD; 'none' or '0' disables the cap (default: from config or 1.00)
@@ -35,8 +37,10 @@ Options:
   --no-dispatch-protocol  Do not append the non-interactive dispatch protocol to Claude Code (no
                          clarifying questions, safest assumption, final line STATUS: done|partial|
                          blocked); DELEGATE_DISPATCH_PROTOCOL=0 in the environment does the same
-  --no-skills            Claude Code loads no skills or commands (--disable-slash-commands)
-  --strict-mcp           Claude Code connects only the MCP servers of --mcp-config (--strict-mcp-config)
+  --no-skills            Claude Code loads no skills or commands (--disable-slash-commands);
+                         DELEGATE_NO_SKILLS=1 in config.env does the same
+  --strict-mcp           Claude Code connects only the MCP servers of --mcp-config (--strict-mcp-config);
+                         DELEGATE_STRICT_MCP=1 in config.env does the same
   --show-config          Print effective merged config (project > user > defaults) for --dir (default: .) and exit
   --resolve-only         Resolve target (--role/--preset) to harness/model/endpoint as JSON without executing
   --progress <out.json>  Report whether the run behind <out.json> is still alive and how far it has got, then exit
@@ -73,6 +77,8 @@ RESUME_ID=""
 SESSION_ID=""
 KEEP_SESSION="0"
 CLI_DISPATCH_PROTOCOL=""
+CLI_NO_SKILLS="0"
+CLI_STRICT_MCP="0"
 NO_SKILLS="0"
 STRICT_MCP="0"
 CLI_FALLBACK=""
@@ -96,8 +102,8 @@ while [[ $# -gt 0 ]]; do
     --session-id) SESSION_ID="$2"; KEEP_SESSION="1"; shift 2 ;;
     --fallback) CLI_FALLBACK="$2"; shift 2 ;;
     --no-dispatch-protocol) CLI_DISPATCH_PROTOCOL="0"; shift 1 ;;
-    --no-skills) NO_SKILLS="1"; shift 1 ;;
-    --strict-mcp) STRICT_MCP="1"; shift 1 ;;
+    --no-skills) CLI_NO_SKILLS="1"; shift 1 ;;
+    --strict-mcp) CLI_STRICT_MCP="1"; shift 1 ;;
     --show-config) SHOW_CONFIG="1"; shift 1 ;;
     --resolve-only) RESOLVE_ONLY="1"; shift 1 ;;
     --progress) PROGRESS_OUT="$2"; shift 2 ;;
@@ -106,8 +112,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# A delegated agent normally works in the directory the caller is already in; --dir is only for a
+# worktree or a run somewhere else.
+WORKDIR="${WORKDIR:-.}"
+
 if [[ "$SHOW_CONFIG" == "1" ]]; then
-  exec bash "$LOAD_CONFIG" --show --dir "${WORKDIR:-.}"
+  exec bash "$LOAD_CONFIG" --show --dir "$WORKDIR"
 fi
 
 format_elapsed() { # <seconds> -> 45s | 3m05s | 1h02m03s
@@ -199,14 +209,10 @@ if [[ -z "$TARGET" ]]; then
   exit 2
 fi
 
-if [[ "$RESOLVE_ONLY" == "1" ]]; then
-  WORKDIR="${WORKDIR:-.}"
-else
-  if [[ -z "$WORKDIR" || -z "$BRIEF_FILE" || -z "$OUT_FILE" ]]; then
-    echo "Error: --dir, --brief, and --out are required." >&2
-    usage >&2
-    exit 2
-  fi
+if [[ "$RESOLVE_ONLY" != "1" && ( -z "$BRIEF_FILE" || -z "$OUT_FILE" ) ]]; then
+  echo "Error: --brief and --out are required." >&2
+  usage >&2
+  exit 2
 fi
 
 if [[ ! -d "$WORKDIR" ]]; then
@@ -241,6 +247,23 @@ HEARTBEAT_INTERVAL="${DELEGATE_HEARTBEAT_INTERVAL:-30}"
 FALLBACK="${CLI_FALLBACK:-${DELEGATE_DEFAULT_FALLBACK:-fast}}"
 DISABLED_HARNESSES="${DELEGATE_DISABLED_HARNESSES:-}"
 DISABLED_PRESETS="${DELEGATE_DISABLED_PRESETS:-}"
+
+bool_enabled() { # <value> -> 0 when the value means "on"
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    1|true|yes|on) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# A flag on the command line always wins; otherwise config.env can turn a trim on for every run.
+NO_SKILLS=0
+if [[ "$CLI_NO_SKILLS" == "1" ]] || bool_enabled "${DELEGATE_NO_SKILLS:-0}"; then
+  NO_SKILLS=1
+fi
+STRICT_MCP=0
+if [[ "$CLI_STRICT_MCP" == "1" ]] || bool_enabled "${DELEGATE_STRICT_MCP:-0}"; then
+  STRICT_MCP=1
+fi
 
 # load_config.sh drops every key outside its whitelist, so this switch arrives through the environment.
 DISPATCH_PROTOCOL="${CLI_DISPATCH_PROTOCOL:-${DELEGATE_DISPATCH_PROTOCOL:-1}}"

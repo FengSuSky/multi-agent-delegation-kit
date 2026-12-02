@@ -564,8 +564,31 @@ run_delegate --role coder --fallback none --strict-mcp
 assert_contains "only --mcp-config servers are connected" "--strict-mcp-config" "$(claude_argv)"
 
 it "leaves both startup trims off unless asked"
+: > "$USER_CFG_FILE"
 run_delegate --role coder --fallback none
 assert_not_contains "no --disable-slash-commands" "--disable-slash-commands" "$(claude_argv)"
 assert_not_contains "no --strict-mcp-config" "--strict-mcp-config" "$(claude_argv)"
+
+it "applies the configured startup trims without command-line flags"
+printf '%s\n' 'DELEGATE_NO_SKILLS=1' 'DELEGATE_STRICT_MCP=1' | write_user_config
+run_delegate --role coder --fallback none
+assert_eq "exit status" "0" "$RUN_RC"
+assert_contains "skills and commands stay unloaded" "--disable-slash-commands" "$(claude_argv)"
+assert_contains "only --mcp-config servers are connected" "--strict-mcp-config" "$(claude_argv)"
+
+echo "current directory default"
+it "uses the current directory as the workdir when --dir is omitted"
+: > "$USER_CFG_FILE"
+mkdir -p "${WORK}/.agents/delegation"
+printf '%s\n' 'DELEGATE_DEFAULT_TEST_CMD=currentdircheck' > "${WORK}/.agents/delegation/config.env"
+only_proxy_env ""
+rm -f "${LOGS}"/claude.argv "${LOGS}"/claude.calls "${LOGS}"/claude.stdin "${LOGS}"/claude.proxyenv "${LOGS}"/agy.argv "${LOGS}"/agy.calls "${OUT}" "${WORK}"/out.failed-*.json "${OUT}.events.jsonl" "${OUT}.pid"
+RUN_RC=0
+( cd "$WORK" && env ${RUN_ENV[@]+"${RUN_ENV[@]}"} bash "$DELEGATE" --role coder --brief "$BRIEF" --out "$OUT" --fallback none > "${LOGS}/run.log" 2>&1 ) || RUN_RC=$?
+RUN_ENV=()
+rm -rf "${WORK}/.agents"
+assert_eq "exit status" "0" "$RUN_RC"
+assert_contains "claude is launched" "--model" "$(claude_argv)"
+assert_contains "the project config of the current directory is applied" "Bash(currentdircheck:*)" "$(claude_argv)"
 
 finish

@@ -22,7 +22,7 @@
 
 ### 内置 4 套开箱即用 Profile（面向国内多订阅场景）
 - **`agy-cursor-zhipu`**（作者本机实战方案）：AGY 负责主控/侦察/轻量兜底 + Claude Code 接智谱 GLM 做主力写码 + AGY/Cursor Sonnet 攻坚 + Opus 只读拍板。
-- **`agy-neon-claude`**（极限节省 Gemini 配额）：AGY Neon 只做需求澄清、架构决策、任务拆解与独立验收；`scout`/`fast`/`coder` 全部交给 Claude Code + 三方模型（GLM / DeepSeek）执行，仅 `heavy`/`architect` 回落到 AGY Sonnet / Opus。守卫策略为 `deny`，原生 `self`/`inherit`/`flash` 子代理一律拦截，避免消耗 Gemini Hydrogen 高思考额度。
+- **`agy-neon-claude`**（极限节省 Gemini 配额）：AGY Neon 只做需求澄清、架构决策、任务拆解与独立验收；`scout`/`fast`/`coder` 全部交给 Claude Code + 三方模型（GLM / DeepSeek）执行，仅 `heavy`/`architect` 回落到 AGY Sonnet / Opus。守卫策略为 `deny`，原生 `self`/`inherit`/`flash` 子代理一律拦截，避免消耗 Gemini Hydrogen 高思考额度；profile 默认写入 `DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1` 加速冷启动。
 - **`claude-deepseek-glm`**（纯 Claude Code + 国产多模型）：`scout`/`fast` 走 DeepSeek Anthropic 兼容端点，`coder` 走智谱 GLM / Kimi 等 Coding Plan，同一台机器按角色自动切换不同端点与环境变量。
 - **`agy-only`**（零外部依赖兜底方案）：仅需 AGY 订阅，全角色平滑运行。
 
@@ -58,7 +58,7 @@ bash ./install.sh --profile agy-neon-claude --with-prompts --with-hooks
 
 > `--with-prompts` 与 `--with-rules`、`--with-hooks`、`--profile` 等选项完全正交：前者安装 `prompts/` 下的完整提示词模板，后者只幂等注入规则块；同时传入时先装提示词再注入规则，不会产生重复的 `<!-- BEGIN/END multi-agent-delegation -->` 块。
 
-> **短命令 `delegate`**：`install.sh` 会自动创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链（若目标已存在且不是软链，先备份为 `.bak.<ts>`）。确认 `~/.local/bin` 在 `PATH` 后，即可把冗长的 `bash ~/.agents/.../run_delegate.sh` 简写为 `delegate`。配合 `DELEGATE_AUTO_ALLOW_DELEGATE=1`，AGY 守卫 Hook 对规范形式的 `delegate ...` 同样**免权限弹窗并绕过沙箱**；安全校验与长命令完全一致（已知角色、已知选项、路径停留在工作区/scratch、不含自定义 `--test-cmd`、不含 shell 元字符）。
+> **短命令 `delegate`**：`install.sh` 会自动创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链（若目标已存在且不是软链，先备份为 `.bak.<ts>`）。确认 `~/.local/bin` 在 `PATH` 后，即可把冗长的 `bash ~/.agents/.../run_delegate.sh` 简写为 `delegate`。日常最简形态为 `delegate --role coder --brief <brief.md> --out <out.json>`（`--dir` 默认 `.`，仅跨目录 / 多任务 `git worktree` 时显式传）。配合 `DELEGATE_AUTO_ALLOW_DELEGATE=1`，AGY 守卫 Hook 对规范形式的 `delegate ...` 同样**免权限弹窗并绕过沙箱**；安全校验与长命令完全一致（已知角色、已知选项、路径停留在工作区/scratch、不含自定义 `--test-cmd`、不含 shell 元字符）。
 
 > **安全升级**：拉取最新代码后运行 `git pull && bash ./install.sh --with-rules --with-hooks`（或 `--skill-only`）即可幂等升级。
 > - `install.sh` **绝不会覆盖**你的 `~/.config/multi-agent-delegation/{config.env,overrides.md}`；
@@ -78,7 +78,7 @@ bash ./install.sh --profile agy-neon-claude --with-prompts --with-hooks
 
 | 层级 | 路径 | 用途 |
 | :--- | :--- | :--- |
-| **用户级** | `~/.config/multi-agent-delegation/config.env` | 配置 5 角色绑定（`DELEGATE_ROLE_*=harness:model`）、按角色端点（`*_BASE_URL` / `*_API_KEY_ENV`）、禁用 Harness/预设、默认预算与超时 |
+| **用户级** | `~/.config/multi-agent-delegation/config.env` | 配置 5 角色绑定（`DELEGATE_ROLE_*=harness:model`）、按角色端点（`*_BASE_URL` / `*_API_KEY_ENV`）、禁用 Harness/预设、默认预算与超时、Claude Code 启动裁剪（`DELEGATE_NO_SKILLS` / `DELEGATE_STRICT_MCP`） |
 | **用户级** | `~/.config/multi-agent-delegation/overrides.md` | 自然语言个人偏好（渠道配额备注、自定义路由习惯），与 `~/.gemini/AGENTS.md` / `~/.claude/CLAUDE.md` 自动联动 |
 | **项目级** | `<repo>/.agents/delegation/config.env` | 覆盖当前项目的测试与本地 Git 安全白名单命令（如 `DELEGATE_DEFAULT_TEST_CMD=npm test,npm run,node --test,git status,git diff,git log,git add,git commit`）、预算上限或单角色模型 |
 | **项目级** | `<repo>/.agents/delegation/overrides.md` | 当前项目的验收命令、禁改目录与升级策略，与 `<repo>/AGENTS.md` / `<repo>/CLAUDE.md` 自动联动 |
@@ -94,13 +94,17 @@ bash ~/.agents/skills/multi-agent-delegation/scripts/load_config.sh --use-profil
 # 查看当前目录生效的合并配置（含来源标注）及自动发现的本地核心 MD
 bash ~/.agents/skills/multi-agent-delegation/scripts/load_config.sh --show --dir .
 
+# 让 Claude Code 每次默认跳过插件 skills 与 MCP 连接（写入用户级或项目级 config.env）
+# DELEGATE_NO_SKILLS=1
+# DELEGATE_STRICT_MCP=1
+
 # 预览某个角色在当前项目下会解析成哪个 harness/model/endpoint（不实际调用 CLI）
 # 短命令（install.sh 自动创建 ~/.local/bin/delegate 软链；未安装时回退 bash ~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh）
-delegate --role scout --resolve-only --dir .
+delegate --role scout --resolve-only
 
-# 后台委派 coder，并用短命令随时查进度
-delegate --role coder --dir . --brief brief.md --out out.json
-delegate --progress out.json
+# 后台委派 coder，并用短命令随时查进度（--dir 默认 .，简报/输出优先放项目内忽略目录）
+delegate --role coder --brief .runtime/brief.md --out .runtime/out.json
+delegate --progress .runtime/out.json
 
 # 为某个项目初始化项目级配置模板（不覆盖已有文件）
 bash ~/.agents/skills/multi-agent-delegation/scripts/load_config.sh --init-project /path/to/your-project
@@ -125,7 +129,7 @@ Prompt 里带 `[allow-inherit]` 可以放行单次调用。Hook 出错时一律�
 
 > 只按 `Model` 拦不住写码任务：守卫把 `inherit` 改写成 `flash` 之后，主会话会把多文件编码任务直接写成 `Model="flash"` 派出去，所以 `deny` 连 `self` 类型一起拦。
 
-> `DELEGATE_AUTO_ALLOW_DELEGATE=1` 是一项长期授权：被委派的 Claude Code 可以在 `--dir` 内改文件、执行配置里的测试命令。Hook 只放行已知角色、不带自定义 `--test-cmd`、三个路径都在工作区（或 scratch 目录）内、不含 shell 元字符的命令；其余照常走 AGY 权限流程。
+> `DELEGATE_AUTO_ALLOW_DELEGATE=1` 是一项长期授权：被委派的 Claude Code 可以在工作目录内改文件、执行配置里的测试命令。Hook 只放行已知角色、不带自定义 `--test-cmd`、省略 `--dir` 时 cwd 在工作区内（显式 `--dir` 也在工作区/scratch 内）、`--brief` / `--out` 在工作区或 scratch 内、不含 shell 元字符的命令；其余照常走 AGY 权限流程。
 
 ---
 

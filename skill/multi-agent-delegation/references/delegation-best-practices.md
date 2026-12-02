@@ -19,8 +19,8 @@
 ## 2. 各 CLI 实测要点与踩坑
 
 ### 委派入口：`delegate` 短命令与 `agy-neon-claude` Profile
-- **短命令 `delegate`**：`install.sh` 默认创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链；脚本用 `BASH_SOURCE` 逐级 `readlink` 解析真实路径（否则 `dirname` 会停在 `~/.local/bin`）。`delegate --role coder ...` 与长命令参数完全一致，未安装软链时回退 `bash ~/.agents/.../run_delegate.sh`；守卫 Hook 同时放行 `delegate`、`~/.local/bin/delegate` 与 `bash <run_delegate.sh>` 三种写法。
-- **`agy-neon-claude` Profile**：`scout` / `fast` / `coder` 全部绑定 `claude:sonnet`（Claude Code + GLM / DeepSeek 三方模型），只有 `heavy` / `architect` 回落 AGY；守卫策略 `deny`，原生 `self` / `inherit` / `flash` 一律拦截。重度只读调研走 `delegate --role scout`（零 Gemini 消耗），极轻快查才用 `flash_lite`，禁 `flash`；`--no-skills` / `--strict-mcp` 可进一步压缩启动开销。
+- **短命令 `delegate`**：`install.sh` 默认创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链；脚本用 `BASH_SOURCE` 逐级 `readlink` 解析真实路径（否则 `dirname` 会停在 `~/.local/bin`）。日常最简形态为 `delegate --role coder --brief <brief.md> --out <out.json>`（`--dir` 默认 `.`，仅跨目录 / 多任务 `git worktree` 时显式传）；简报与输出优先放当前项目内（如 `.runtime/` 等忽略目录，或相对路径）。未安装软链时回退 `bash ~/.agents/.../run_delegate.sh`；守卫 Hook 同时放行 `delegate`、`~/.local/bin/delegate` 与 `bash <run_delegate.sh>` 三种写法。
+- **`agy-neon-claude` Profile**：`scout` / `fast` / `coder` 全部绑定 `claude:sonnet`（Claude Code + GLM / DeepSeek 三方模型），只有 `heavy` / `architect` 回落 AGY；守卫策略 `deny`，原生 `self` / `inherit` / `flash` 一律拦截。重度只读调研走 `delegate --role scout`（零 Gemini 消耗），极轻快查才用 `flash_lite`，禁 `flash`；用户配置 `DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1` 可默认压缩启动开销，无需每次挂命令行。
 
 ### Claude Code (`claude`)
 - **推荐非交互命令**（安全自验）：
@@ -34,7 +34,7 @@
 - **多轮复用**：去掉 `--no-session-persistence`（脚本传 `--keep-session`），次轮传 `--resume <session_id>`。
 - **预分配会话 ID**：`--session-id <uuid>`（脚本同名选项，Claude Code 要求合法 UUID）让会话落盘并带已知 ID，超时被杀后直接 `--resume <同一 uuid>` 续跑，不必从上一轮输出里抠 `session_id`。与 `--resume` 同传时以 `--resume` 为准；回退通道永远开新会话，不占用这个 ID。
 - **非交互派发协议**：脚本默认经 `--append-system-prompt` 注入一段约束——不提澄清问题、取最安全假设并声明、工具被拒先做完其他再汇报、末行 `STATUS: done|partial|blocked`。主会话按末行判定：`done` 走验收，`partial` 看剩余项再派，`blocked` 先看 `attempts[].reason` / 工具拒绝。`--no-dispatch-protocol` 或环境变量 `DELEGATE_DISPATCH_PROTOCOL=0` 关闭；协议只注入 Claude Code，派给 AGY / Cursor 时要在简报「完成后」里自己写明末行 STATUS。
-- **启动裁剪**：`--no-skills` → `--disable-slash-commands`（不加载 skills 与命令）；`--strict-mcp` → `--strict-mcp-config`（不带 `--mcp-config` 时即完全不连 MCP，省掉启动时逐个连接与超时）。两者只对 Claude Code 生效，默认都不开。
+- **启动裁剪**：`--no-skills` → `--disable-slash-commands`（不加载 skills 与命令）；`--strict-mcp` → `--strict-mcp-config`（不带 `--mcp-config` 时即完全不连 MCP，省掉启动时逐个连接与超时）。两者只对 Claude Code 生效，默认都不开；在 `config.env` 写 `DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1` 可让每次调用默认生效，不必在命令行重复传参。
 - **`--output-format json` 只在结束时输出**：运行几十分钟的编码任务，输出文件一直是 0 字节。脚本改用 `--output-format stream-json --verbose`（`-p` 下必须带 `--verbose`，否则直接报错退出）把事件流写到 `<out>.events.jsonl`，运行期间打印进度心跳，结束后再从事件流里取出 `result` 写入输出文件。
 - **从 AGY 会话里调用会继承代理**：AGY 的包装函数把 `HTTP(S)_PROXY` 指向自己的隧道，`claude` 子进程原样继承；隧道一断，claude 会对着一个没人监听的本机端口重试几分钟才报 `ECONNREFUSED`。脚本现在先探测端点，代理不通就自动改直连。
 
@@ -55,6 +55,8 @@
 ---
 
 ## 3. 五段式简报模板
+
+简报与输出文件优先放当前项目目录内（如 `.runtime/` 等已忽略目录，或相对路径）；仅在非项目目录 / 需避免污染工作区时才放 `<artifactDirectoryPath>/scratch/` 或 `DELEGATE_SCRATCH_DIR`。
 
 ```markdown
 ## 目标

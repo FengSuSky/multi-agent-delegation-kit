@@ -18,6 +18,10 @@
 
 ## 2. 各 CLI 实测要点与踩坑
 
+### 委派入口：`delegate` 短命令与 `agy-neon-claude` Profile
+- **短命令 `delegate`**：`install.sh` 默认创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链；脚本用 `BASH_SOURCE` 逐级 `readlink` 解析真实路径（否则 `dirname` 会停在 `~/.local/bin`）。`delegate --role coder ...` 与长命令参数完全一致，未安装软链时回退 `bash ~/.agents/.../run_delegate.sh`；守卫 Hook 同时放行 `delegate`、`~/.local/bin/delegate` 与 `bash <run_delegate.sh>` 三种写法。
+- **`agy-neon-claude` Profile**：`scout` / `fast` / `coder` 全部绑定 `claude:sonnet`（Claude Code + GLM / DeepSeek 三方模型），只有 `heavy` / `architect` 回落 AGY；守卫策略 `deny`，原生 `self` / `inherit` / `flash` 一律拦截。重度只读调研走 `delegate --role scout`（零 Gemini 消耗），极轻快查才用 `flash_lite`，禁 `flash`；`--no-skills` / `--strict-mcp` 可进一步压缩启动开销。
+
 ### Claude Code (`claude`)
 - **推荐非交互命令**（安全自验）：
   ```bash

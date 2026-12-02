@@ -37,17 +37,18 @@ description: >-
   4. 用户级核心 MD：`~/.gemini/AGENTS.md`、`~/.claude/CLAUDE.md`
 - **切换订阅组合 Profile**：
   ```bash
-  # 查看内置组合方案（agy-cursor-zhipu / claude-deepseek-glm / agy-only）
+  # 查看内置组合方案（agy-cursor-zhipu / agy-neon-claude / claude-deepseek-glm / agy-only）
   bash ~/.agents/skills/multi-agent-delegation/scripts/load_config.sh --list-profiles
   # 应用方案到用户级配置（加 --force 覆盖已有）
   bash ~/.agents/skills/multi-agent-delegation/scripts/load_config.sh --use-profile claude-deepseek-glm --force
   ```
+- **短命令 `delegate`（优先使用）**：`install.sh` 默认创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链。确认 `~/.local/bin` 在 `PATH` 后，下文所有 `bash ~/.agents/.../run_delegate.sh` 示例均可简写为 `delegate`；未安装软链时回退长命令，参数完全一致（脚本会逐级解析软链定位自身目录）。
 - **脚本自动生效**：`run_delegate.sh` 安全解析 `config.env`（不执行任意 shell 代码），自动应用角色绑定（`harness:model`）、Claude 多国产端点（`*_BASE_URL` / `*_API_KEY_ENV`）、禁用 Harness/角色自动分流与默认参数。
 - **配置写法**：`config.env` 支持行内注释，但 `#` 前必须留空白（`KEY=value  # 说明`）；`none` / `0` 表示不设对应限制（如 `DELEGATE_DEFAULT_MAX_BUDGET=none`）。
 - **AGY 守卫 Hook（用机制落实路由，而不只靠文字约定）**：`bash install.sh --with-hooks` 把 `guard_subagent.py` 装进 `~/.gemini/config/hooks.json`，对 `invoke_subagent` 与 `run_command` 生效：
   - `Model="inherit"`（让子代理跑在主模型上）默认被**自动改写**为 `flash`（`DELEGATE_INHERIT_SUBAGENT=rewrite`）；`allow` 关闭。Prompt 里带 `[allow-inherit]` 可放行。
   - `deny` 用来把写码任务逼到 coder 通道：`self` 子代理**不论 `Model`**（`flash` / `flash_lite` 也算）连同所有 `inherit` / `pro` 调用一律拦截，只有只读的 `research` 子代理还能跑在 `flash` / `flash_lite` 上。只按 `Model` 拦不住——实测把 `inherit` 改写成 `flash` 之后，主会话会把多文件编码任务直接写成 `Model="flash"` 派出去。
-  - `DELEGATE_AUTO_ALLOW_DELEGATE=1` 时，规范形式的 `run_delegate.sh` 命令不再弹权限、不再被沙箱拦截（默认关闭，授权范围见第 5 节）。
+  - `DELEGATE_AUTO_ALLOW_DELEGATE=1` 时，规范形式的 `run_delegate.sh` 与 `delegate` 短命令（含 `~/.local/bin/delegate`、`--no-skills` / `--strict-mcp` / `--session-id`）不再弹权限、不再被沙箱拦截（默认关闭，授权范围见第 5 节）。
 
 ---
 
@@ -80,6 +81,7 @@ description: >-
 | 异构交叉 Review | 跨模型家族互审 | 绝不让写代码的同源模型自审（例如 GLM/DeepSeek 写的 → 主会话或 Sonnet 审） |
 
 > 注：
+> - **极限省 Gemini 方案（`agy-neon-claude` Profile）**：`scout` / `fast` / `coder` 全部绑定 Claude Code + 三方模型，只有 `heavy` / `architect` 回落 AGY。重度只读调研走 `delegate --role scout`（Claude Code + 三方模型，零 Gemini 消耗），极轻快查仅用 `invoke_subagent(TypeName="research", Model="flash_lite")`，禁 `flash`。
 > - 细小单点改动由主会话直接完成，避免委派固定开销。
 > - 旧版 `--preset`（`hydrogen-low` / `hydrogen` / `glm` / `glm-opus` / `sonnet-agy` / `sonnet-cursor` / `opus-plan`）仍完整保留向下兼容。
 > - **AGY 原生子代理的 `Model` 只有四个别名**：`inherit`（主会话当前模型，如 Neon）、`flash_lite`（gemini-3.5-flash-lite，最便宜）、`flash`（Hydrogen 高思考档）、`pro`（Hydrogen 更高思考档）。`inherit` 由守卫 Hook 按策略改写或拦截；纯只读分析用 `TypeName="research"` 加 `flash_lite`。**原生 `flash` 子代理只接 `fast` 级的小活**：把简报塞给 `Model="flash"` 的 `self` 子代理只是换了档位，活仍然在 AGY 里、也没有 coder 的测试闭环，需要写简报或执行 Act 闭环的任务一律走 `coder`。
@@ -120,7 +122,7 @@ description: >-
    - 首轮预计会有多轮返工时，加 `--keep-session`（对 Claude Code 保留磁盘会话）；从输出 JSON 中提取 `conversation_id`（AGY）或 `session_id`（Claude Code / Cursor）。
    - 后续轮次传 `--resume <id>` 续接：
      ```bash
-     bash ~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh \
+     delegate \
        --role coder \
        --dir .trees/fix-auth \
        --resume <conversation_id_or_session_id> \
@@ -169,7 +171,7 @@ description: >-
 使用封装脚本 [run_delegate.sh](./scripts/run_delegate.sh) 按角色派发（可同时后台并行跑多个独立目录）：
 
 ```bash
-bash ~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh \
+delegate \
   --role coder \
   --dir .trees/fix-auth \
   --brief ~/work/agy-scratch/fix-auth-brief.md \
@@ -181,9 +183,9 @@ bash ~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh \
 >
 > **落盘位置**：在 AGY 内，简报与 `--out` 默认放 `<artifactDirectoryPath>/scratch/`（守卫自动放行，免工作区外写权限弹窗、不污染 `git status`）或 `DELEGATE_SCRATCH_DIR`；`--dir` 仍必须在工作区或 `DELEGATE_SCRATCH_DIR` 内。
 >
-> **在 AGY 主会话内调用**：写 `bash ~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh ...`。未开启 `DELEGATE_AUTO_ALLOW_DELEGATE` 时，AGY 会就「执行工作区外的脚本并绕过沙箱」弹一次权限确认——这是默认的安全行为，确认后继续即可；在 AGY 里不需要再套一层 `run_delegate.sh` 去起 Hydrogen：`fast` 级小活直接用原生 `invoke_subagent(TypeName="self", Model="flash")`（守卫为 `deny` 时改走 `--role coder`）。
+> **在 AGY 主会话内调用**：优先写短命令 `delegate ...`（未安装 `~/.local/bin/delegate` 时回退 `bash ~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh ...`）。未开启 `DELEGATE_AUTO_ALLOW_DELEGATE` 时，AGY 会就「执行工作区外的脚本并绕过沙箱」弹一次权限确认——这是默认的安全行为，确认后继续即可；在 AGY 里不需要再套一层 `run_delegate.sh` 去起 Hydrogen：`fast` 级小活直接用原生 `invoke_subagent(TypeName="self", Model="flash")`（守卫为 `deny` 时改走 `--role coder`）。
 >
-> **等待与判定（不要误杀还在干活的 coder）**：多文件任务可能跑十几分钟，而且开头几分钟往往只有读取和检索、没有任何文件改动——`--out` 文件是 0 字节、`git status` 没变化都属于正常，结果只在结束时写入。脚本在运行期间每 `DELEGATE_HEARTBEAT_INTERVAL` 秒（默认 30）向 stderr 打一行 `[DELEGATE]` 进度（已用时、工具调用次数、最近一次调用的工具和目标）；Claude Code 的完整事件流留在 `<out>.events.jsonl`。`NotificationTimeoutSeconds` 设 900 以上，收到通知后先查进度——读后台任务日志里的 `[DELEGATE]` 行，或者运行 `bash ~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh --progress <out.json>`（直接读磁盘上的事件流和进程状态，不依赖任务日志是否实时）：**查询显示 `running`、没有出现 `status: "failed"` 报告、工具调用次数在涨，就继续等**。真要接手，先确认 coder 已经退出（`--progress` 不再显示 `running`），否则会和它改同一批文件。
+> **等待与判定（不要误杀还在干活的 coder）**：多文件任务可能跑十几分钟，而且开头几分钟往往只有读取和检索、没有任何文件改动——`--out` 文件是 0 字节、`git status` 没变化都属于正常，结果只在结束时写入。脚本在运行期间每 `DELEGATE_HEARTBEAT_INTERVAL` 秒（默认 30）向 stderr 打一行 `[DELEGATE]` 进度（已用时、工具调用次数、最近一次调用的工具和目标）；Claude Code 的完整事件流留在 `<out>.events.jsonl`。`NotificationTimeoutSeconds` 设 900 以上，收到通知后先查进度——读后台任务日志里的 `[DELEGATE]` 行，或者运行 `delegate --progress <out.json>`（直接读磁盘上的事件流和进程状态，不依赖任务日志是否实时）：**查询显示 `running`、没有出现 `status: "failed"` 报告、工具调用次数在涨，就继续等**。真要接手，先确认 coder 已经退出（`--progress` 不再显示 `running`），否则会和它改同一批文件。
 
 ### 步骤 4：主会话独立验收（不信自报，且不污染主会话）
 1. **检查改动边界**：`git diff --stat` 确认只改了允许文件、测试文件零改动、无残留文件。凡 `*.snap`、`*snapshots*.json`、`package-lock.json` 等大快照或单行超大文件，**禁止主会话直接裸跑 `git diff`**，交由只读 `scout` 或 `coder` 按键级比对返回 ≤10 行摘要。
@@ -204,6 +206,6 @@ bash ~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh \
 - **严禁**子代理修改测试文件以掩盖代码问题（除非任务本身是编写/更新测试）。
 - **严禁**多个写任务共享同一个工作目录。
 - **Git 操作红线**：在 `DELEGATE_DEFAULT_TEST_CMD` 配置 Git 白名单时，**无用户明确指令严禁 `git push`**；**严禁** `--force`、`--force-with-lease` 滥用、`git reset --hard`、`git clean -fd` 等破坏性参数；**严禁** `git add -A` / `git add .`（必须按白名单路径精准暂存）。
-- **`DELEGATE_AUTO_ALLOW_DELEGATE=1` 是一项长期授权**，只在你信任当前主会话时开启：它让规范形式的 `run_delegate.sh` 命令免权限确认并绕过 AGY 沙箱，而被委派的 Claude Code 可以在 `--dir` 内改文件、执行**配置里**的测试/Git 白名单命令（`Bash(<test-cmd>:*)`）。守卫 Hook 只放行同时满足以下条件的命令，其余一律回到 AGY 默认权限流程：角色/预设在已知列表内；不带自定义 `--test-cmd`；`--dir` 在工作区或 `DELEGATE_SCRATCH_DIR` 内；`--brief` / `--out` / `--progress` 在工作区、`DELEGATE_SCRATCH_DIR` 或 `<artifactDirectoryPath>/scratch/` 内；不含 shell 元字符，也没有重复选项。
+- **`DELEGATE_AUTO_ALLOW_DELEGATE=1` 是一项长期授权**，只在你信任当前主会话时开启：它让规范形式的 `run_delegate.sh` 命令与 `delegate` 短命令免权限确认并绕过 AGY 沙箱，而被委派的 Claude Code 可以在 `--dir` 内改文件、执行**配置里**的测试/Git 白名单命令（`Bash(<test-cmd>:*)`）。守卫 Hook 只放行同时满足以下条件的命令，其余一律回到 AGY 默认权限流程：入口为规范形式的 `bash run_delegate.sh` 或 `delegate` / `~/.local/bin/delegate`；角色/预设在已知列表内；只带已知选项（含 `--no-skills` / `--strict-mcp` / `--session-id`），不带自定义 `--test-cmd`；`--dir` 在工作区或 `DELEGATE_SCRATCH_DIR` 内；`--brief` / `--out` / `--progress` 在工作区、`DELEGATE_SCRATCH_DIR` 或 `<artifactDirectoryPath>/scratch/` 内；不含 shell 元字符，也没有重复选项。
 - **守卫 Hook 出错时只会「不干预」**：任何异常都回答 `ask`（回到 AGY 默认权限流程），绝不因为崩溃而放行或拦截。
 - **合规边界**：CLI 委派仅限单用户在人工发起的当前工作流中按需调用，**严禁** 24/7 无人值守挂机循环或接入违规第三方代理。

@@ -75,3 +75,33 @@
 ### 3. Cursor Agent CLI (`agent`)
 - 默认 allowlist 限制 shell，不加 `--force` 时无法自验，简报中应写明“不要尝试运行命令，改完即交卷”，验收由主会话跑（进阶可测官方 `--auto-review` + `--sandbox enabled`）。
 - 单次有 10–60k 固定系统上下文开销，不适合琐碎问答；支持 `--mode plan` / `--mode ask`、`-w/--worktree`、`--resume <session_id>`。
+
+---
+
+## 五、仓库结构与一键安装
+
+```text
+multi-agent-delegation-kit/
+├── install.sh                         # 一键安装：Skill、profile、规则块、完整提示词、守卫 Hook、delegate 短命令
+├── prompts/
+│   ├── AGENTS.md                      # AGY Neon 主会话完整核心提示词模板（--with-prompts）
+│   └── CLAUDE.md                      # Claude Code 执行层完整核心提示词模板（--with-prompts）
+├── rules/                             # 轻量规则块（--with-rules 幂等注入）
+├── docs/architecture-and-benchmarks.md
+└── skill/multi-agent-delegation/
+    ├── SKILL.md
+    ├── profiles/                      # agy-cursor-zhipu / agy-neon-claude / claude-deepseek-glm / agy-only
+    ├── references/delegation-best-practices.md
+    └── scripts/{run_delegate.sh,load_config.sh,guard_subagent.py}
+```
+
+**极限省 Gemini 方案一键安装**：
+
+```bash
+bash ./install.sh --profile agy-neon-claude --with-prompts --with-hooks
+```
+
+- `--profile agy-neon-claude`：写入用户级配置，`scout` / `fast` / `coder` 全部绑定 Claude Code + 三方模型，只有 `heavy` / `architect` 回落 AGY。
+- `--with-prompts`：把 `prompts/AGENTS.md` / `prompts/CLAUDE.md` 安装到 `~/.gemini/AGENTS.md` / `~/.claude/CLAUDE.md`（已有文件先备份为 `.bak.<ts>`）。
+- `--with-hooks`：安装 AGY PreToolUse 守卫 Hook，用机制拦住原生 `self` / `inherit` / `flash` 子代理。
+- **短命令 `delegate`**：`install.sh` 创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链；脚本逐级解析软链定位真实目录，`delegate --role coder ...` 与长命令等价，未安装时回退 `bash ~/.agents/.../run_delegate.sh`。

@@ -1,10 +1,12 @@
 ### 默认多 Agent 协作与委派（自动生效）
-- **主会话零噪音**：主会话只管决策、追踪与验收；禁止裸跑全量 `npm test` / `pytest` 等大输出测试，也禁止对 `*.snap` / `package-lock.json` 等超大文件裸跑 `git diff`；大输出测试/评测统一交由 `coder`，主会话仅收 5–10 行摘要。
-- **角色路由边界（Read vs Act）**：
-  - `scout`（纯只读分析）：代码地图、大日志/快照摘要、文档盘点；AGY 内优先 `invoke_subagent(TypeName="research", Model="flash_lite"|"flash")`，禁止派 `research` 跑需本地端口或家目录配置的测试。
-  - `fast`（1–2 文件、无需先读代码定位、一轮改完自验的小活）：AGY 内可用 `invoke_subagent(TypeName="self", Model="flash")`（守卫为 `deny` 时改走 `coder`）。
-  - `coder`（多文件实现 + 自测闭环、全量测试/评测跑批、常规 Git 整理与收尾）：一律走 `run_delegate.sh --role coder`，勿用 `Model="flash"` 原生子代理替代。
-  - `heavy` / `architect`：`coder` 连续 2–3 轮自修不绿时升级 `heavy`；高风险架构先提炼上下文，再邀 `architect`（只读 Plan）联合决策。
-- **Orchestrator 与守卫约束**：勿传 `invoke_subagent(Model="inherit")`；Plan/Execute 模式下，多文件实现或全量跑测应交接为「写简报 → 后台调 `run_delegate.sh --role coder` → 验收」，而非在主会话逐文件手改或裸跑测试。
-- **等待与异常**：`run_delegate.sh` 输出在结束时写入，运行期 0 字节属正常，勿误杀仍在 `running` 的任务；失败报告按 `attempts[].reason` 与 `next` 处理，勿原地重跑。
-- **按需加载 Skill**：首次派发、配置项目级 `DELEGATE_DEFAULT_TEST_CMD`、查 `--progress`/`--resume` 或排错时，按需局部读取 `~/.agents/skills/multi-agent-delegation/SKILL.md`（配置优先级：`项目 .agents/delegation/ > 用户 ~/.config/multi-agent-delegation/ > Skill 默认值`）。
+- **主会话定位（AGY Neon = 编排与验收官，对齐 Opus + Subagent 体验）**：主会话只留需求澄清、架构决策、任务拆解与独立验收；写 `coder` / `scout` 简报前禁止代读大段参考源码；快速检查用 `run_checks` 或轻量命令，禁止裸跑全量 `npm test` / `pytest` 等大输出测试，禁止对 `*.snap` / `package-lock.json` 等超大文件裸跑 `git diff`。
+- **角色路由边界（本机守卫策略为 `deny`）**：明确禁止调用 `invoke_subagent(TypeName="self")`、`Model="inherit"` 及 `Model="flash"`（避免触发守卫拦截或消耗 Gemini Hydrogen 高思考额度）。
+  - **重度只读调研（`scout`）**：代码库地图、大日志/快照分析、大 diff 审计，走 `delegate --role scout ...`（Claude Code + 三方模型，零 Gemini 消耗）；仅 30 秒级极轻快查（查 1–2 个符号/行号）才允许 `invoke_subagent(TypeName="research", Model="flash_lite")`（禁跑本地端口或家目录配置的测试）。
+  - **极小改动**：仅当目标代码已在当前上下文、数行确定性小改且无需跑重测试（或纯文档微调）时由主会话/执行模型直接完成。
+  - **统一执行（`coder`）**：一切需读上下文 + 改代码 + 跑测试的任务（含 1–2 文件非 trivial 改动）、全量测试/评测跑批、常规 Git 收尾，一律后台执行 `delegate --role coder --dir <dir> --brief <brief.md> --out <out.json>`；固定参数名 `--brief` / `--out`（禁止自造 `--brief-file` / `--prompt-file`）；同模块多轮返工加 `--keep-session` 并用 `--resume <session_id>` 复用会话；纯代码/测试任务可加 `--no-skills --strict-mcp` 加速启动；多写任务用独立 `git worktree` 并行。
+  - `heavy` / `architect`：`coder` 2–3 轮自修不绿熔断升级 `heavy`；高风险架构先提炼上下文再邀 `architect`（只读 Plan）联合决策。
+  - `/swarm` 边界：默认走 `scout` / `research(flash_lite)` + `coder`，仅用户显式触发 `/swarm` 时才使用原生 swarm。
+- **高质量交付闭环**：简报采用五段式（目标 / 可执行验收命令 / 允许范围与禁区 / 已知根因或地图 / 5–10 行汇报要求），交互行为改动须包含 eval 或冒烟验收；交付前主会话独立验收 `git diff --stat`、抽查关键 diff 防硬编码或删断言、核对测试摘要（UI 改动须看图验收）。
+- **Plan/Execute（Orchestrator）交接约束**：凡 `coder` 范围任务，规划模型通过 `exit_plan_mode` 交接时禁止写逐文件手改或裸跑全量测试，必须写为：`1) 将五段式简报落盘到 <artifactDirectoryPath>/scratch/ → 2) 后台执行 delegate --role coder --dir <dir> --brief <brief.md> --out <out.json>（NotificationTimeoutSeconds ≥ 900）→ 3) 独立验收 git diff --stat、关键 diff 与测试摘要`。
+- **等待、异常与按需加载**：运行期 `--out` 0 字节属正常，用 `delegate --progress <out.json>` 查进度，勿误杀仍在 `running` 的任务；失败按 `attempts[].reason` 与 `next` 处理，勿原地重跑；新项目首次派发、配置项目级 `DELEGATE_DEFAULT_TEST_CMD` 或排错时按需局部读取 `~/.agents/skills/multi-agent-delegation/SKILL.md`（配置优先级：`项目 .agents/delegation/ > 用户 ~/.config/multi-agent-delegation/ > Skill 默认值`）。
+- **短命令回退**：若 `delegate` 不在 `PATH`（`install.sh` 默认装到 `~/.local/bin/delegate`），改用 `bash ~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh`，参数与上述示例完全一致。

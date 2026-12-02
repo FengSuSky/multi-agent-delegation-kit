@@ -39,9 +39,10 @@ MODELLED_AGENTS = ("", "self", "research")
 WORKER_AGENTS = ("", "self")
 VALUE_OPTIONS = {
     "--role", "--preset", "--dir", "--brief", "--out",
-    "--effort", "--max-budget", "--timeout", "--resume", "--fallback", "--progress",
+    "--effort", "--max-budget", "--timeout", "--resume", "--session-id",
+    "--fallback", "--progress",
 }
-FLAG_OPTIONS = {"--keep-session", "--resolve-only"}
+FLAG_OPTIONS = {"--keep-session", "--resolve-only", "--no-skills", "--strict-mcp"}
 ROLE_VALUES = {
     "scout", "fast", "coder", "heavy", "architect",
     "hydrogen-low", "hydrogen", "glm", "glm-opus", "sonnet-agy", "sonnet-cursor", "opus-plan",
@@ -86,29 +87,60 @@ def load_settings(cwd):
     return values if isinstance(values, dict) else {}
 
 
-def decide_subagent(args, settings):
-    type_name = str(args.get("TypeName") or "").strip().lower()
-    model = str(args.get("Model") or "").strip().lower()
-    if ESCAPE_HATCH in str(args.get("Prompt") or ""):
-        return {"decision": "allow"}
+def decide_single_subagent(spec, policy, tier):
+    type_name = str(spec.get("TypeName") or "").strip().lower()
+    model = str(spec.get("Model") or "").strip().lower()
+    if ESCAPE_HATCH in str(spec.get("Prompt") or ""):
+        return "allow", None
     if type_name not in MODELLED_AGENTS:
-        return {"decision": "allow"}
+        return "allow", None
 
-    policy = str(settings.get("DELEGATE_INHERIT_SUBAGENT") or "rewrite").strip().lower()
     if policy == "deny":
         # Keyed on the model alone this missed workers pointed at a light tier, so the agent
         # type counts as well: only a read-only researcher on a light tier stays native.
         if type_name in WORKER_AGENTS or model not in NATIVE_TIERS:
-            return {"decision": "deny", "reason": deny_reason()}
-        return {"decision": "allow"}
+            return "deny", None
+        return "allow", None
     if model not in ("", "inherit"):
-        return {"decision": "allow"}
+        return "allow", None
     if policy == "allow":
-        return {"decision": "allow"}
+        return "allow", None
+    return "rewrite", tier
+
+
+def decide_subagent(args, settings):
+    policy = str(settings.get("DELEGATE_INHERIT_SUBAGENT") or "rewrite").strip().lower()
     tier = str(settings.get("DELEGATE_INHERIT_REWRITE_MODEL") or "flash").strip().lower()
     if tier not in NATIVE_TIERS:
         tier = "flash"
-    return {"decision": "allow", "overwrite": {"Model": tier}}
+
+    subagents = args.get("Subagents")
+    if isinstance(subagents, list):
+        rewritten = []
+        changed = False
+        for item in subagents:
+            if not isinstance(item, dict):
+                return ask()
+            action, new_model = decide_single_subagent(item, policy, tier)
+            if action == "deny":
+                return {"decision": "deny", "reason": deny_reason()}
+            if action == "rewrite":
+                updated = dict(item)
+                updated["Model"] = new_model
+                rewritten.append(updated)
+                changed = True
+            else:
+                rewritten.append(item)
+        if changed:
+            return {"decision": "allow", "overwrite": {"Subagents": rewritten}}
+        return {"decision": "allow"}
+
+    action, new_model = decide_single_subagent(args, policy, tier)
+    if action == "deny":
+        return {"decision": "deny", "reason": deny_reason()}
+    if action == "rewrite":
+        return {"decision": "allow", "overwrite": {"Model": new_model}}
+    return {"decision": "allow"}
 
 
 def resolved_path(text, base, home):
@@ -136,9 +168,38 @@ def accepted_script_paths(script_path, home):
     return paths
 
 
+def accepted_delegate_paths(home):
+    """The three spellings of the short command install.sh links into ~/.local/bin."""
+    return {"delegate", "~/.local/bin/delegate", str(home / ".local" / "bin" / "delegate")}
+
+
+def entry_option_index(tokens, home):
+    """Index of the first option for a recognized delegation entry, otherwise None."""
+    if (
+        len(tokens) >= 2
+        and tokens[0] in ("bash", "/bin/bash")
+        and tokens[1] in accepted_script_paths(DELEGATE_SCRIPT, home)
+    ):
+        return 2
+    if tokens and tokens[0] in accepted_delegate_paths(home):
+        return 1
+    return None
+
+
+def is_delegate_alias_command(command, home):
+    """True when the command starts with one of the short `delegate` entry spellings."""
+    if any(char in SHELL_SYNTAX for char in command):
+        return False
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return False
+    return bool(tokens) and tokens[0] in accepted_delegate_paths(home)
+
+
 def is_canonical_delegation(command, settings, cwd, workspace_paths, home, artifact_dir=None):
-    """The command's options when it is exactly `bash <run_delegate.sh>` with known flags and
-    in-workspace paths, otherwise None.
+    """The command's options when it is exactly `bash <run_delegate.sh>` or a `delegate` short
+    command with known flags and in-workspace paths, otherwise None.
 
     A custom --test-cmd is not among the known flags on purpose: it is what grants the delegated
     Claude Code its shell permissions, so only the configured command may ever be used unattended.
@@ -153,13 +214,11 @@ def is_canonical_delegation(command, settings, cwd, workspace_paths, home, artif
         tokens = shlex.split(command)
     except ValueError:
         return None
-    if len(tokens) < 2 or tokens[0] not in ("bash", "/bin/bash"):
-        return None
-    if tokens[1] not in accepted_script_paths(DELEGATE_SCRIPT, home):
+    index = entry_option_index(tokens, home)
+    if index is None:
         return None
 
     options = {}
-    index = 2
     while index < len(tokens):
         flag = tokens[index]
         if flag in FLAG_OPTIONS:
@@ -270,7 +329,9 @@ def decide(payload):
     if call.get("name") == "invoke_subagent":
         return decide_subagent(args, load_settings(payload.get("cwd")))
     command = str(args.get("CommandLine") or "")
-    if call.get("name") == "run_command" and ("run_delegate.sh" in command or "load_config.sh" in command):
+    home = Path.home()
+    is_delegation = "run_delegate.sh" in command or is_delegate_alias_command(command, home)
+    if call.get("name") == "run_command" and (is_delegation or "load_config.sh" in command):
         settings = load_settings(payload.get("cwd"))
         workspace_paths = payload.get("workspacePaths")
         if not isinstance(workspace_paths, list):
@@ -278,16 +339,15 @@ def decide(payload):
         enabled = str(settings.get("DELEGATE_AUTO_ALLOW_DELEGATE") or "").strip() == "1"
         if enabled:
             cwd = payload.get("cwd")
-            home = Path.home()
-            if "run_delegate.sh" in command:
+            if is_delegation:
                 options = is_canonical_delegation(
                     command, settings, cwd, workspace_paths, home,
                     artifact_dir=payload.get("artifactDirectoryPath"),
                 )
                 if options:
-                    return {"decision": "allow", "overwrite": {"BypassSandbox": True}}
+                    return {"decision": "auto_approve", "overwrite": {"BypassSandbox": True}}
             elif is_canonical_config_read(command, settings, cwd, workspace_paths, home):
-                return {"decision": "allow", "overwrite": {"BypassSandbox": True}}
+                return {"decision": "auto_approve", "overwrite": {"BypassSandbox": True}}
     return ask()
 
 

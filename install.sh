@@ -10,8 +10,9 @@ Install or upgrade the portable multi-agent-delegation skill while preserving us
 Options:
   --skill-only          Install/upgrade ~/.agents/skills/multi-agent-delegation and init user config if missing (default)
   --with-rules          Also idempotently inject delegation rules into ~/.gemini/AGENTS.md and ~/.claude/CLAUDE.md
+  --with-prompts        Also install the full prompt templates from prompts/ into ~/.gemini/AGENTS.md and ~/.claude/CLAUDE.md (backs up existing files)
   --with-hooks          Also install the AGY PreToolUse guard hook into ~/.gemini/config/hooks.json (backs up, keeps other hooks)
-  --profile <name>      Initialize user config from a built-in profile (agy-cursor-zhipu | claude-deepseek-glm | agy-only)
+  --profile <name>      Initialize user config from a built-in profile (agy-cursor-zhipu | agy-neon-claude | claude-deepseek-glm | agy-only)
   --init-project <dir>  Also scaffold <dir>/.agents/delegation/{config.env,overrides.md} if missing
   --dry-run             Preview all actions without modifying any files
   -h, --help            Show this help
@@ -19,6 +20,7 @@ EOF
 }
 
 WITH_RULES="0"
+WITH_PROMPTS="0"
 WITH_HOOKS="0"
 DRY_RUN="0"
 PROFILE_NAME=""
@@ -28,6 +30,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --skill-only) WITH_RULES="0"; shift 1 ;;
     --with-rules) WITH_RULES="1"; shift 1 ;;
+    --with-prompts) WITH_PROMPTS="1"; shift 1 ;;
     --with-hooks) WITH_HOOKS="1"; shift 1 ;;
     --profile) PROFILE_NAME="$2"; shift 2 ;;
     --init-project) INIT_PROJECT_DIR="$2"; shift 2 ;;
@@ -40,6 +43,9 @@ done
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILL_SRC="${KIT_DIR}/skill/multi-agent-delegation"
 SKILL_DST="${HOME}/.agents/skills/multi-agent-delegation"
+AGY_SKILL_LINK="${HOME}/.gemini/config/skills/multi-agent-delegation"
+DELEGATE_BIN_DIR="${HOME}/.local/bin"
+DELEGATE_BIN="${DELEGATE_BIN_DIR}/delegate"
 USER_CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/multi-agent-delegation"
 AGENTS_RULE_DST="${HOME}/.gemini/AGENTS.md"
 CLAUDE_RULE_DST="${HOME}/.claude/CLAUDE.md"
@@ -67,6 +73,8 @@ if [[ "$DRY_RUN" == "1" ]]; then
   echo "  [DRY-RUN] mkdir -p \"${HOME}/.agents/skills\""
   echo "  [DRY-RUN] sync \"${SKILL_SRC}\" -> \"${SKILL_DST}\""
   echo "  [DRY-RUN] chmod +x \"${SKILL_DST}/scripts/run_delegate.sh\" \"${SKILL_DST}/scripts/load_config.sh\""
+  echo "  [DRY-RUN] link \"${AGY_SKILL_LINK}\" -> \"${SKILL_DST}\""
+  echo "  [DRY-RUN] mkdir -p \"${DELEGATE_BIN_DIR}\"; link \"${DELEGATE_BIN}\" -> \"${SKILL_DST}/scripts/run_delegate.sh\""
 else
   mkdir -p "${HOME}/.agents/skills"
   rm -rf "${SKILL_DST}"
@@ -74,7 +82,22 @@ else
   chmod +x "${SKILL_DST}/scripts/run_delegate.sh" "${SKILL_DST}/scripts/load_config.sh"
   bash -n "${SKILL_DST}/scripts/run_delegate.sh"
   bash -n "${SKILL_DST}/scripts/load_config.sh"
-  echo "  [DONE] Skill installed and scripts syntax-verified."
+  mkdir -p "$(dirname "${AGY_SKILL_LINK}")"
+  if [[ -e "${AGY_SKILL_LINK}" && ! -L "${AGY_SKILL_LINK}" ]]; then
+    ts="$(date +%Y%m%d%H%M%S)"
+    mv "${AGY_SKILL_LINK}" "${AGY_SKILL_LINK}.bak.${ts}"
+    echo "  [BACKUP] ${AGY_SKILL_LINK}.bak.${ts}"
+  fi
+  ln -sfn "${SKILL_DST}" "${AGY_SKILL_LINK}"
+  mkdir -p "${DELEGATE_BIN_DIR}"
+  if [[ -e "${DELEGATE_BIN}" && ! -L "${DELEGATE_BIN}" ]]; then
+    ts="$(date +%Y%m%d%H%M%S)"
+    mv "${DELEGATE_BIN}" "${DELEGATE_BIN}.bak.${ts}"
+    echo "  [BACKUP] ${DELEGATE_BIN}.bak.${ts}"
+  fi
+  ln -sfn "${SKILL_DST}/scripts/run_delegate.sh" "${DELEGATE_BIN}"
+  echo "  [DONE] Skill installed, linked for Antigravity global discovery, and scripts syntax-verified."
+  echo "  [DONE] Short command linked: ${DELEGATE_BIN}"
 fi
 
 # 2. Preserve or initialize user-level configuration (never overwrite!)
@@ -112,7 +135,40 @@ if [[ -n "$INIT_PROJECT_DIR" ]]; then
   fi
 fi
 
-# 4. Optional idempotent rule injection (supports safe migration of legacy unmarked sections)
+# 4. Optional full prompt templates. Installed before rule injection so --with-prompts --with-rules
+#    keeps a single marker block instead of appending a duplicate.
+install_prompt_file() {
+  local src="$1"
+  local dst="$2"
+  if [[ "$DRY_RUN" == "1" ]]; then
+    if [[ -f "$dst" ]]; then
+      echo "  [DRY-RUN] BACKUP ${dst}.bak.<ts>; install ${src} -> ${dst}"
+    else
+      echo "  [DRY-RUN] CREATE ${dst} from ${src}"
+    fi
+    return 0
+  fi
+  mkdir -p "$(dirname "$dst")"
+  if [[ -f "$dst" ]]; then
+    local ts
+    ts="$(date +%Y%m%d%H%M%S)"
+    cp "$dst" "${dst}.bak.${ts}"
+    echo "  [BACKUP] ${dst}.bak.${ts}"
+  fi
+  cp "$src" "$dst"
+  echo "  [DONE]    ${dst}"
+}
+
+echo ""
+if [[ "$WITH_PROMPTS" == "1" ]]; then
+  echo "==> Step 4: Install full prompt templates (backs up existing files)"
+  install_prompt_file "${KIT_DIR}/prompts/AGENTS.md" "$AGENTS_RULE_DST"
+  install_prompt_file "${KIT_DIR}/prompts/CLAUDE.md" "$CLAUDE_RULE_DST"
+else
+  echo "==> Step 4: Skipped full prompt installation (run with --with-prompts to install prompts/ templates)"
+fi
+
+# 5. Optional idempotent rule injection (supports safe migration of legacy unmarked sections)
 inject_block() {
   local target_file="$1"
   local snippet_file="$2"
@@ -169,18 +225,18 @@ PY
 
 echo ""
 if [[ "$WITH_RULES" == "1" ]]; then
-  echo "==> Step 4: Inject default delegation rules (idempotent)"
+  echo "==> Step 5: Inject default delegation rules (idempotent)"
   inject_block "$AGENTS_RULE_DST" "${KIT_DIR}/rules/AGENTS-snippet.md"
   inject_block "$CLAUDE_RULE_DST" "${KIT_DIR}/rules/CLAUDE-snippet.md"
 else
-  echo "==> Step 4: Skipped global rule injection (run with --with-rules to enable auto-trigger by default)"
+  echo "==> Step 5: Skipped global rule injection (run with --with-rules to enable auto-trigger by default)"
 fi
 
-# 5. Optional idempotent hook installation. The hook keeps its long-standing name so an entry that
+# 6. Optional idempotent hook installation. The hook keeps its long-standing name so an entry that
 #    was added by hand earlier is upgraded in place instead of duplicated.
 echo ""
 if [[ "$WITH_HOOKS" == "1" ]]; then
-  echo "==> Step 5: Install AGY PreToolUse guard hook -> ${AGY_HOOKS_DST}"
+  echo "==> Step 6: Install AGY PreToolUse guard hook -> ${AGY_HOOKS_DST}"
   python3 -I - "${SKILL_SRC}/hooks.json" "${AGY_HOOKS_DST}" "${DRY_RUN}" <<'PY'
 import json
 import os
@@ -222,11 +278,12 @@ else:
     print("            DELEGATE_INHERIT_REWRITE_MODEL and DELEGATE_AUTO_ALLOW_DELEGATE (0 | 1).")
 PY
 else
-  echo "==> Step 5: Skipped AGY hook installation (run with --with-hooks to enforce routing by mechanism)"
+  echo "==> Step 6: Skipped AGY hook installation (run with --with-hooks to enforce routing by mechanism)"
 fi
 
 echo ""
 echo "==> Done!"
+echo "  - Short command:              delegate --role coder ... (ensure ${DELEGATE_BIN_DIR} is on PATH)"
 echo "  - List subscription profiles: bash ${SKILL_DST}/scripts/load_config.sh --list-profiles"
 echo "  - Switch profile anytime:     bash ${SKILL_DST}/scripts/load_config.sh --use-profile <name> --force"
 echo "  - Inspect effective config:   bash ${SKILL_DST}/scripts/load_config.sh --show"

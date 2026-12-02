@@ -20,8 +20,9 @@
 | **`heavy`** | `coder` 连续 2–3 轮自修不绿时的熔断升级 | 稀缺旗舰编程模型（Sonnet / GLM-5.4 / Cursor） |
 | **`architect`** | 高风险架构、跨模块权衡（只读 Plan 模式） | 最强推理旗舰（Opus / Neon），主会话先提炼高密度上下文再拍板 |
 
-### 内置 3 套开箱即用 Profile（面向国内多订阅场景）
+### 内置 4 套开箱即用 Profile（面向国内多订阅场景）
 - **`agy-cursor-zhipu`**（作者本机实战方案）：AGY 负责主控/侦察/轻量兜底 + Claude Code 接智谱 GLM 做主力写码 + AGY/Cursor Sonnet 攻坚 + Opus 只读拍板。
+- **`agy-neon-claude`**（极限节省 Gemini 配额）：AGY Neon 只做需求澄清、架构决策、任务拆解与独立验收；`scout`/`fast`/`coder` 全部交给 Claude Code + 三方模型（GLM / DeepSeek）执行，仅 `heavy`/`architect` 回落到 AGY Sonnet / Opus。守卫策略为 `deny`，原生 `self`/`inherit`/`flash` 子代理一律拦截，避免消耗 Gemini Hydrogen 高思考额度。
 - **`claude-deepseek-glm`**（纯 Claude Code + 国产多模型）：`scout`/`fast` 走 DeepSeek Anthropic 兼容端点，`coder` 走智谱 GLM / Kimi 等 Coding Plan，同一台机器按角色自动切换不同端点与环境变量。
 - **`agy-only`**（零外部依赖兜底方案）：仅需 AGY 订阅，全角色平滑运行。
 
@@ -43,13 +44,21 @@ cd multi-agent-delegation-kit
 # 1. 预览安装动作（不落盘）
 bash ./install.sh --with-rules --with-hooks --profile agy-cursor-zhipu --dry-run
 
-# 2. 按你的订阅组合一键安装（可选 profile：agy-cursor-zhipu | claude-deepseek-glm | agy-only）
+# 2. 按你的订阅组合一键安装（可选 profile：agy-cursor-zhipu | agy-neon-claude | claude-deepseek-glm | agy-only）
 #    --with-hooks 安装 AGY 守卫 Hook（不用 AGY 主会话时去掉即可）
 bash ./install.sh --with-rules --with-hooks --profile agy-cursor-zhipu
 
 # 若只想安装 Skill 与用户配置、不想修改你的全局 AGENTS.md / CLAUDE.md / hooks.json：
 bash ./install.sh --skill-only --profile claude-deepseek-glm
+
+# 新电脑复用「AGY Neon 主会话 + Claude Code 三方执行层」极限省配额方案：
+# --with-prompts 会把完整核心提示词备份安装到 ~/.gemini/AGENTS.md 与 ~/.claude/CLAUDE.md（已有文件自动备份为 .bak.<ts>）
+bash ./install.sh --profile agy-neon-claude --with-prompts --with-hooks
 ```
+
+> `--with-prompts` 与 `--with-rules`、`--with-hooks`、`--profile` 等选项完全正交：前者安装 `prompts/` 下的完整提示词模板，后者只幂等注入规则块；同时传入时先装提示词再注入规则，不会产生重复的 `<!-- BEGIN/END multi-agent-delegation -->` 块。
+
+> **短命令 `delegate`**：`install.sh` 会自动创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链（若目标已存在且不是软链，先备份为 `.bak.<ts>`）。确认 `~/.local/bin` 在 `PATH` 后，即可把冗长的 `bash ~/.agents/.../run_delegate.sh` 简写为 `delegate`。配合 `DELEGATE_AUTO_ALLOW_DELEGATE=1`，AGY 守卫 Hook 对规范形式的 `delegate ...` 同样**免权限弹窗并绕过沙箱**；安全校验与长命令完全一致（已知角色、已知选项、路径停留在工作区/scratch、不含自定义 `--test-cmd`、不含 shell 元字符）。
 
 > **安全升级**：拉取最新代码后运行 `git pull && bash ./install.sh --with-rules --with-hooks`（或 `--skill-only`）即可幂等升级。
 > - `install.sh` **绝不会覆盖**你的 `~/.config/multi-agent-delegation/{config.env,overrides.md}`；
@@ -86,7 +95,12 @@ bash ~/.agents/skills/multi-agent-delegation/scripts/load_config.sh --use-profil
 bash ~/.agents/skills/multi-agent-delegation/scripts/load_config.sh --show --dir .
 
 # 预览某个角色在当前项目下会解析成哪个 harness/model/endpoint（不实际调用 CLI）
-bash ~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh --role scout --resolve-only --dir .
+# 短命令（install.sh 自动创建 ~/.local/bin/delegate 软链；未安装时回退 bash ~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh）
+delegate --role scout --resolve-only --dir .
+
+# 后台委派 coder，并用短命令随时查进度
+delegate --role coder --dir . --brief brief.md --out out.json
+delegate --progress out.json
 
 # 为某个项目初始化项目级配置模板（不覆盖已有文件）
 bash ~/.agents/skills/multi-agent-delegation/scripts/load_config.sh --init-project /path/to/your-project
@@ -105,7 +119,7 @@ bash ~/.agents/skills/multi-agent-delegation/scripts/load_config.sh --init-proje
 | :--- | :--- | :--- |
 | `DELEGATE_INHERIT_SUBAGENT` | `rewrite`（默认）/ `deny` / `allow` | `invoke_subagent(Model="inherit")` 即「让子代理跑在主模型上」时：自动改写成轻量档 / 拦截并引导到 coder 通道 / 不干预。`deny` 还会拦下 `self` 子代理（不论 `Model`，`flash` 也算），只放行只读 `research` 子代理的轻量档 |
 | `DELEGATE_INHERIT_REWRITE_MODEL` | `flash`（默认）/ `flash_lite` | 被改写到的原生子代理档位 |
-| `DELEGATE_AUTO_ALLOW_DELEGATE` | `0`（默认）/ `1` | `1` 时规范形式的 `run_delegate.sh` 命令免权限弹窗、绕过沙箱 |
+| `DELEGATE_AUTO_ALLOW_DELEGATE` | `0`（默认）/ `1` | `1` 时规范形式的 `run_delegate.sh` / `delegate` 短命令免权限弹窗、绕过沙箱 |
 
 Prompt 里带 `[allow-inherit]` 可以放行单次调用。Hook 出错时一律回答 `ask`（回到 AGY 默认权限流程），不会因崩溃而放行或拦截。
 
@@ -129,11 +143,14 @@ multi-agent-delegation-kit/
 ├── rules/
 │   ├── AGENTS-snippet.md              # 注入 ~/.gemini/AGENTS.md 的通用角色委派规则
 │   └── CLAUDE-snippet.md              # 注入 ~/.claude/CLAUDE.md 的通用角色委派规则
+├── prompts/
+│   ├── AGENTS.md                      # AGY 主会话完整核心提示词模板（--with-prompts 安装）
+│   └── CLAUDE.md                      # Claude Code 执行层完整核心提示词模板（--with-prompts 安装）
 └── skill/
     └── multi-agent-delegation/        # 可直接安装至 ~/.agents/skills/ 的标准 Skill 包
         ├── SKILL.md                   # 配置加载、5 角色路由表、降级链、多轮复用、5 步执行流与安全红线
         ├── hooks.json                 # AGY 守卫 Hook 模板（--with-hooks 合并进 ~/.gemini/config/hooks.json）
-        ├── profiles/                  # 内置订阅组合（agy-cursor-zhipu / claude-deepseek-glm / agy-only）
+        ├── profiles/                  # 内置订阅组合（agy-cursor-zhipu / agy-neon-claude / claude-deepseek-glm / agy-only）
         ├── templates/                 # 用户级 / 项目级 config.env 与 overrides.md 模板
         ├── references/
         │   └── delegation-best-practices.md  # 实测对照数据、真实项目用量画像、CLI 参数踩坑与五段式简报模板
@@ -167,12 +184,12 @@ multi-agent-delegation-kit/
 ## 六、给 Agent 的自动化安装步骤（供 AGY / Claude Code 读取执行）
 
 当你（Agent）收到用户要求「按本 README 安装」时，请依次执行：
-1. **环境探测**：运行 `which agy claude agent || true` 告知用户本机已就绪的 Harness，并根据用户订阅推荐对应 Profile（`agy-cursor-zhipu` / `claude-deepseek-glm` / `agy-only`）。
+1. **环境探测**：运行 `which agy claude agent || true` 告知用户本机已就绪的 Harness，并根据用户订阅推荐对应 Profile（`agy-cursor-zhipu` / `agy-neon-claude` / `claude-deepseek-glm` / `agy-only`）。
 2. **预览安装**：运行 `bash "<kit_dir>/install.sh" --with-rules --with-hooks --profile <chosen> --dry-run"`（本机没有 AGY 时去掉 `--with-hooks`）。
 3. **执行安装**：运行 `bash "<kit_dir>/install.sh" --with-rules --with-hooks --profile <chosen>"`（或 `--skill-only`）。
 4. **安装验收**：
    - 运行 `bash ~/.agents/skills/multi-agent-delegation/scripts/load_config.sh --show`；
-   - 运行 `bash ~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh --role coder --resolve-only` 确认角色解析正确；
+   - 运行 `bash ~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh --role coder --resolve-only`（或短命令 `delegate --role coder --resolve-only`）确认角色解析正确；
    - 引导用户按需微调 `~/.config/multi-agent-delegation/{config.env,overrides.md}`，提示开启新会话即可生效（AGY 的规则与 Hook 只对新开的会话生效）。
 5. **改动套件后**：运行 `bash tests/run_tests.sh`，全部通过再安装。
 

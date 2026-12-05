@@ -58,7 +58,7 @@ bash ./install.sh --profile agy-neon-claude --with-prompts --with-hooks
 
 > `--with-prompts` 与 `--with-rules`、`--with-hooks`、`--profile` 等选项完全正交：前者安装 `prompts/` 下的完整提示词模板，后者只幂等注入规则块；同时传入时先装提示词再注入规则，不会产生重复的 `<!-- BEGIN/END multi-agent-delegation -->` 块。
 
-> **短命令 `delegate`**：`install.sh` 会自动创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链（若目标已存在且不是软链，先备份为 `.bak.<ts>`）。确认 `~/.local/bin` 在 `PATH` 后，即可把冗长的 `bash ~/.agents/.../run_delegate.sh` 简写为 `delegate`。日常最简形态为 `delegate --role coder --brief <brief.md> --out <out.json>`（`--dir` 默认 `.`，仅跨目录 / 多任务 `git worktree` 时显式传）。配合 `DELEGATE_AUTO_ALLOW_DELEGATE=1`，AGY 守卫 Hook 对规范形式的 `delegate ...` 同样**免权限弹窗并绕过沙箱**；安全校验与长命令完全一致（已知角色、已知选项、路径停留在工作区/scratch、不含自定义 `--test-cmd`、不含 shell 元字符）。
+> **短命令 `delegate`**：`install.sh` 会自动创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链（若目标已存在且不是软链，先备份为 `.bak.<ts>`）。确认 `~/.local/bin` 在 `PATH` 后，即可把冗长的 `bash ~/.agents/.../run_delegate.sh` 简写为 `delegate`。日常最简形态为 `delegate --role coder --brief <brief.md> --out <out.json>`（`--dir` 默认 `.`）；互不碰文件的并行写任务各加 `--worktree`（可 `--worktree-name <name>`），脚本从 `HEAD` 建立独立 git worktree 走道并在输出 JSON 附 `worktree_path`，且绝不自动删除含改动的 worktree。配合 `DELEGATE_AUTO_ALLOW_DELEGATE=1`，AGY 守卫 Hook 对规范形式的 `delegate ...` 同样**免权限弹窗并绕过沙箱**；安全校验与长命令完全一致（已知角色、已知选项、路径停留在工作区/scratch、不含自定义 `--test-cmd`、不含 shell 元字符）。
 
 > **安全升级**：拉取最新代码后运行 `git pull && bash ./install.sh --with-rules --with-hooks`（或 `--skill-only`）即可幂等升级。
 > - `install.sh` **绝不会覆盖**你的 `~/.config/multi-agent-delegation/{config.env,overrides.md}`；
@@ -161,7 +161,7 @@ multi-agent-delegation-kit/
         └── scripts/
             ├── guard_subagent.py      # AGY PreToolUse hook：inherit 子代理按策略改写/拦截（deny 连 self 子代理一起拦），规范委派命令可免弹窗
             ├── load_config.sh         # 分层配置解析、Profile 切换、本地核心 MD 发现与模板初始化
-            └── run_delegate.sh        # 跨 Harness 委派脚本（预检、--role / --preset、多端点、多级回退、进度心跳、失败报告、--resume）
+            └── run_delegate.sh        # 跨 Harness 委派脚本（预检、--role / --preset、多端点、多级回退、进度心跳、失败报告、--resume、--worktree 并行走道）
 ```
 
 ---

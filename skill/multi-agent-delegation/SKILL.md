@@ -82,10 +82,11 @@ description: >-
 
 > 注：
 > - **极限省 Gemini 方案（`agy-neon-claude` Profile）**：`scout` / `fast` / `coder` 全部绑定 Claude Code + 三方模型，只有 `heavy` / `architect` 回落 AGY。重度只读调研走 `delegate --role scout`（Claude Code + 三方模型，零 Gemini 消耗），极轻快查仅用 `invoke_subagent(TypeName="research", Model="flash_lite")`，禁 `flash`；用户配置 `DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1` 可默认压缩启动开销，无需在命令行重复传参。
+> - **`/swarm` 边界**：日常路由仍走 `scout` / `coder`（原生 swarm 开销大）；在 Antigravity 中遇到**大型跨模块改造**（多模块并行、长周期）时，主动建议用户改用 `/swarm` 编排。
 > - 细小单点改动由主会话直接完成，避免委派固定开销。
 > - 旧版 `--preset`（`hydrogen-low` / `hydrogen` / `glm` / `glm-opus` / `sonnet-agy` / `sonnet-cursor` / `opus-plan`）仍完整保留向下兼容。
 > - **AGY 原生子代理的 `Model` 只有四个别名**：`inherit`（主会话当前模型，如 Neon）、`flash_lite`（gemini-3.5-flash-lite，最便宜）、`flash`（Hydrogen 高思考档）、`pro`（Hydrogen 更高思考档）。`inherit` 由守卫 Hook 按策略改写或拦截；纯只读分析用 `TypeName="research"` 加 `flash_lite`。**原生 `flash` 子代理只接 `fast` 级的小活**：把简报塞给 `Model="flash"` 的 `self` 子代理只是换了档位，活仍然在 AGY 里、也没有 coder 的测试闭环，需要写简报或执行 Act 闭环的任务一律走 `coder`。
-> - **AGY Plan/Execute（Orchestrator）模式与 `coder` 交接**：规划阶段遇到多文件实现、新增多个测试、带测试闭环的 Bug 修复或全量测试/评测验收，通过 `exit_plan_mode` 交付「把简报与输出 JSON 优先写到当前项目内的忽略目录（如 `.runtime/`，相对路径即可）；仅在非项目目录 / 需避免污染工作区时才写 `<artifactDirectoryPath>/scratch/` 或 `DELEGATE_SCRATCH_DIR` → 后台调 `delegate --role coder --brief <brief.md> --out <out.json>`（`--dir` 默认 `.`，仅跨目录/多任务 worktree 显式传；`NotificationTimeoutSeconds` 设 900 以上）→ 独立验收」的编排步骤，而不是让执行模型在主会话逐文件 `edit_file` 与裸跑全量测试。单任务直接在项目目录执行、靠 `git diff --stat` 验收，仅并发多写任务才开 `git worktree`；首次在无 `.agents/delegation/config.env` 的非 Python 项目委派前，先检查并补齐项目级 `DELEGATE_DEFAULT_TEST_CMD`（如 `npm test,npm run,node --test,git status,git diff,git log,git add,git commit`，按需追加 `,git push`）、`pytest,python3`、`go test`、`cargo test` 等，避免 `coder` 遇 `permission_denials` 或因传 `--test-cmd` 触发审批弹窗。仅纯文档同步或 1–2 个文件数行级小改才由执行模型直接完成。
+> - **AGY Plan/Execute（Orchestrator）模式与 `coder` 交接**：规划阶段遇到多文件实现、新增多个测试、带测试闭环的 Bug 修复或全量测试/评测验收，通过 `exit_plan_mode` 交付「把简报与输出 JSON 优先写到当前项目内的忽略目录（如 `.runtime/`，相对路径即可）；仅在非项目目录 / 需避免污染工作区时才写 `<artifactDirectoryPath>/scratch/` 或 `DELEGATE_SCRATCH_DIR` → 后台调 `delegate --role coder --brief <brief.md> --out <out.json>`（`--dir` 默认 `.`，仅跨目录/多任务 worktree 显式传；`NotificationTimeoutSeconds` 设 900 以上）→ 独立验收」的编排步骤，而不是让执行模型在主会话逐文件 `edit_file` 与裸跑全量测试。单任务直接在项目目录执行、靠 `git diff --stat` 验收；多条互不碰文件的并发写走道则每条加 `--worktree` 在独立 git worktree 中执行（见第 4 节步骤 1）；首次在无 `.agents/delegation/config.env` 的非 Python 项目委派前，先检查并补齐项目级 `DELEGATE_DEFAULT_TEST_CMD`（如 `npm test,npm run,node --test,git status,git diff,git log,git add,git commit`，按需追加 `,git push`）、`pytest,python3`、`go test`、`cargo test` 等，避免 `coder` 遇 `permission_denials` 或因传 `--test-cmd` 触发审批弹窗。仅纯文档同步或 1–2 个文件数行级小改才由执行模型直接完成。
 > - **Neon 与 Hydrogen 吃的是同一份 AGY 配额**（实测两者同刻打空、同刻重置，Claude 系列另算）。把活交给 `flash`，省的是 Neon 的份额和主会话上下文，不是 AGY 总量；要把用量真正挪出 AGY，走 `coder` 通道（Claude Code + GLM 等）或 Cursor。
 > - **调研类子代理是最大的 token 出口**：简报里写明回执行数上限，要求先用 `rg` / `grep` 定位、再按行范围读取，不要逐个整文件通读；大型盘点拆分为 2–3 分钟内可完成的窄范围子代理（纯清单/搜索用 `flash_lite`，需推理用 `flash`），避免单个近 10 分钟的笼统调研。
 > - **保护订阅限额**：多轮试错、长程写码、全量评测跑批与常规 Git 整理优先分流给高性价比 `coder`（如 Claude Code + 国产 Coding Plan），避免在限流较严的主订阅上跑长循环或消耗大量轮次。
@@ -136,11 +137,14 @@ description: >-
 ## 4. 标准执行流程
 
 ### 步骤 1：准备隔离工作区
-- **单任务（默认）**：省略 `--dir`（默认当前目录）改当前工作区，验收时用 `git diff` 检查改动；只有并发多写任务才需要隔离。
-- **Git 仓库并发任务（首选）**：为每个并发子任务创建独立 worktree：
+- **单任务（默认）**：省略 `--dir`（默认当前目录）改当前工作区，验收时用 `git diff` 检查改动。
+- **多条互不碰文件的写走道（默认并发）**：每条走道派一个后台 coder，各自加 `--worktree` 在独立 git worktree 中执行——脚本校验 `--dir` 是 git 仓库后，从 `HEAD` 建立分离检出，路径固定为 `${TMPDIR:-/tmp}/delegate-worktrees/<repo_basename>/<name>`（可用 `--worktree-name <name>` 固定走道名，省略则自动生成），stderr 打 `[DELEGATE] worktree: <path>`，输出 JSON 附 `worktree_path`：
   ```bash
-  git worktree add .trees/<task> -b task/<task>
+  delegate --role coder --brief .runtime/lane-a-brief.md --out .runtime/lane-a.json --worktree --worktree-name lane-a &
+  delegate --role coder --brief .runtime/lane-b-brief.md --out .runtime/lane-b.json --worktree --worktree-name lane-b &
+  wait
   ```
+  脚本**绝不自动删除 worktree**（含未提交改动或新提交时更不能删）；确认合入后手动 `git worktree remove <path>` 清理。注意：worktree 落在 `${TMPDIR:-/tmp}` 下，而 `agy` Harness 要求 cwd 在 `$HOME` 内，因此并行走道面向 `coder`（Claude Code）等通道；守卫 Hook 的免弹窗白名单暂未收录 `--worktree`，带该选项时会回退 AGY 默认权限确认。
 - **非 Git 目录**：拷贝到 `~/work/agy-scratch/<task>/`（或 `DELEGATE_SCRATCH_DIR` 指定目录；注意：AGY 禁止在 `/tmp` 下写文件，cwd 必须在 `$HOME` 下）。
 
 ### 步骤 2：撰写五段式任务简报
@@ -152,9 +156,13 @@ description: >-
 
 ## 验收
 在当前目录运行: <命令>  (期望: <全绿 / 输出X>)
+质量底线（Rubric-first，动手前先定）:
+- 优秀标准: <怎样算做好，如「附带复现用例」「零越界改动」>
+- 质量底线: <不可妥协项，如「全量测试全绿」「既有断言零改动」>
+- 反模式: <禁止出现，如「硬编码凑通过」「删/弱化断言」「吞异常」>
 
 ## 范围
-只允许修改: <文件列表>。禁止: 修改测试 / 其他文件 / 新建文件 / 改公开签名 / 装依赖。
+owned files: 只允许修改: <文件列表>。no-touch list: <并行其他走道占用的文件，禁改>。禁止: 修改测试 / 新建文件 / 改公开签名 / 装依赖。
 
 ## 背景（可选，仅放已知事实，不代读也不抄源码）
 <失败日志路径、已定位的根因、≤30 行文件:行号地图、主会话已拍板的决定>
@@ -168,14 +176,14 @@ description: >-
 > **验收段写实与不代读源码**：写简报前不要为了写清上下文而逐个 `read_file` 参考文件；`coder` 自己能读源码，真需定位时只派一次 `scout` 返回 ≤30 行文件:行号地图即可。验收命令用项目配置的测试命令（项目级 `DELEGATE_DEFAULT_TEST_CMD`，多个前缀用逗号分隔）。首次在无 `.agents/delegation/config.env` 的非 Python 项目委派前，先检查并补齐项目级 `DELEGATE_DEFAULT_TEST_CMD`（例如 Node.js 推荐：`npm test,npm run,node --test,git status,git diff,git log,git add,git commit`，按需可追加 `,git push`），避免 `coder` 遇 `permission_denials` 或因传 `--test-cmd` 触发审批弹窗。单测全绿是弱信号——涉及交互行为的改动，把项目自带的 eval / 冒烟也写进验收，否则回归要等用户手测才暴露。
 
 ### 步骤 3：调用委派脚本执行
-使用封装脚本 [run_delegate.sh](./scripts/run_delegate.sh) 按角色派发（可同时后台并行跑多个独立目录）：
+使用封装脚本 [run_delegate.sh](./scripts/run_delegate.sh) 按角色派发（可同时后台并行跑多条独立走道）：
 
 ```bash
 delegate --role coder --brief .runtime/fix-auth-brief.md --out .runtime/fix-auth.json
-# 仅跨目录 / 多任务 git worktree 时才显式加 --dir .trees/fix-auth
+# 并行走道加 --worktree（可 --worktree-name <name>）；仅跨目录时才显式加 --dir <path>
 ```
 
-> `--dir` 默认 `.`（当前目录）；`--no-skills` / `--strict-mcp` 建议写进 `config.env`（`DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1`），不必每次挂命令行。可加 `--resolve-only` 预览该角色在当前项目下解析出的 `harness / model / endpoint / fallback`，确认无误再执行。
+> `--dir` 默认 `.`（当前目录）；`--worktree` 让该次执行在脚本自动创建的独立 git worktree 中进行（见步骤 1）。`--no-skills` / `--strict-mcp` 建议写进 `config.env`（`DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1`），不必每次挂命令行。可加 `--resolve-only` 预览该角色在当前项目下解析出的 `harness / model / endpoint / fallback`，确认无误再执行。
 >
 > **落盘位置**：简报与 `--out` 优先放当前项目目录内（如 `.runtime/` 等已忽略目录，或相对路径）；仅在非项目目录 / 需避免污染工作区时才放 `<artifactDirectoryPath>/scratch/`（守卫自动放行）或 `DELEGATE_SCRATCH_DIR`。省略 `--dir` 时 cwd 必须在工作区内；显式 `--dir` 必须在工作区或 `DELEGATE_SCRATCH_DIR` 内。
 >

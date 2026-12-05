@@ -591,4 +591,86 @@ assert_eq "exit status" "0" "$RUN_RC"
 assert_contains "claude is launched" "--model" "$(claude_argv)"
 assert_contains "the project config of the current directory is applied" "Bash(currentdircheck:*)" "$(claude_argv)"
 
+echo "worktree isolation"
+WT_BASE="${TMPDIR:-/tmp}"
+WT_BASE="${WT_BASE%/}/delegate-worktrees/repo"
+LANE_A="lane-a-$RANDOM"
+LANE_DIRTY="lane-dirty-$RANDOM"
+WT_A="${WT_BASE}/${LANE_A}"
+
+it "fails fast when --worktree is set but --dir is not a git repository"
+: > "$USER_CFG_FILE"
+run_delegate --role coder --fallback none --worktree
+assert_eq "exit status" "1" "$RUN_RC"
+assert_contains "the error names the missing repository" "not one" "$(run_log)"
+assert_eq "claude is never launched" "" "$(claude_argv)"
+
+it "rejects --worktree-name without --worktree"
+run_delegate --role coder --fallback none --worktree-name "$LANE_A"
+assert_eq "exit status" "2" "$RUN_RC"
+assert_contains "the error explains the requirement" "--worktree-name requires --worktree" "$(run_log)"
+assert_eq "claude is never launched" "" "$(claude_argv)"
+
+it "rejects a --worktree-name that is not a single path segment"
+run_delegate --role coder --fallback none --worktree --worktree-name "a/b"
+assert_eq "exit status" "2" "$RUN_RC"
+assert_contains "the error names the offending name" "single path segment" "$(run_log)"
+assert_eq "claude is never launched" "" "$(claude_argv)"
+
+git -C "$WORK" -c init.defaultBranch=main init -q
+git -C "$WORK" add brief.md
+git -C "$WORK" -c user.name=kit-test -c user.email=kit-test@example.com commit -q -m init
+
+it "creates a named detached worktree from HEAD, logs it, and records worktree_path in the output"
+run_delegate --role coder --fallback none --worktree --worktree-name "$LANE_A"
+assert_eq "exit status" "0" "$RUN_RC"
+assert_contains "the worktree path is logged" "[DELEGATE] worktree: ${WT_A}" "$(run_log)"
+assert_eq "worktree_path lands in the output JSON" "$WT_A" "$(json_field worktree_path "$OUT")"
+assert_file_exists "the worktree survives the run" "$WT_A"
+assert_eq "the worktree is detached from any branch" "" "$(git -C "$WT_A" symbolic-ref --short -q HEAD)"
+assert_eq "the worktree starts at the repo's HEAD" "$(git -C "$WORK" rev-parse HEAD)" "$(git -C "$WT_A" rev-parse HEAD)"
+
+it "auto-generates a unique lane name when --worktree-name is omitted"
+run_delegate --role coder --fallback none --worktree
+assert_eq "exit status" "0" "$RUN_RC"
+WT_AUTO="$(sed -n 's/^\[DELEGATE\] worktree: //p' "${LOGS}/run.log" | tail -n 1)"
+assert_contains "the auto lane lives under the repo's lane directory" "${WT_BASE}/lane-" "$WT_AUTO"
+assert_file_exists "the auto-named worktree survives the run" "$WT_AUTO"
+assert_eq "worktree_path matches the logged path" "$WT_AUTO" "$(json_field worktree_path "$OUT")"
+
+it "runs the agent inside the worktree and keeps it when it holds uncommitted changes"
+# The kit stub records no cwd, so wrap it: this test-local shim notes $PWD, then hands over.
+cat > "${FAKE_HOME}/bin/claude" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$PWD" > "\${STUB_LOG_DIR}/claude.pwd"
+exec bash "${KIT_DIR}/tests/stubs/claude" "\$@"
+SH
+chmod +x "${FAKE_HOME}/bin/claude"
+WT_DIRTY="${WT_BASE}/${LANE_DIRTY}"
+: > "${LOGS}/claude.calls"
+rm -f "${LOGS}/claude.pwd"
+export STUB_CLAUDE_SLEEP=3
+only_proxy_env ""
+env ${RUN_ENV[@]+"${RUN_ENV[@]}"} bash "$DELEGATE" --dir "$WORK" --brief "$BRIEF" --out "$OUT" --role coder --fallback none --worktree --worktree-name "$LANE_DIRTY" > "${LOGS}/run.log" 2>&1 &
+DELEGATE_PID=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  grep -q "worktree: " "${LOGS}/run.log" 2>/dev/null && break
+  sleep 0.3
+done
+printf 'scratch\n' > "${WT_DIRTY}/untracked.txt"
+printf 'dirty\n' >> "${WT_DIRTY}/brief.md"
+wait "${DELEGATE_PID}" && RUN_RC=0 || RUN_RC=$?
+unset STUB_CLAUDE_SLEEP
+assert_eq "exit status" "0" "$RUN_RC"
+assert_eq "the agent's cwd was the worktree" "$WT_DIRTY" "$(cat "${LOGS}/claude.pwd" 2>/dev/null)"
+assert_file_exists "a dirty worktree survives the run" "$WT_DIRTY"
+assert_contains "the untracked scratch file survives" "scratch" "$(cat "${WT_DIRTY}/untracked.txt")"
+assert_contains "the tracked edit survives" "dirty" "$(cat "${WT_DIRTY}/brief.md")"
+assert_eq "worktree_path is still in the output JSON" "$WT_DIRTY" "$(json_field worktree_path "$OUT")"
+cp "${KIT_DIR}/tests/stubs/claude" "${FAKE_HOME}/bin/claude"
+
+git -C "$WORK" worktree remove --force "$WT_A" >/dev/null 2>&1 || true
+git -C "$WORK" worktree remove --force "$WT_AUTO" >/dev/null 2>&1 || true
+git -C "$WORK" worktree remove --force "$WT_DIRTY" >/dev/null 2>&1 || true
+
 finish

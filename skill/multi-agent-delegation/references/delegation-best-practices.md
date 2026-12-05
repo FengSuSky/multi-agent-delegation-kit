@@ -19,8 +19,18 @@
 ## 2. 各 CLI 实测要点与踩坑
 
 ### 委派入口：`delegate` 短命令与 `agy-neon-claude` Profile
-- **短命令 `delegate`**：`install.sh` 默认创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链；脚本用 `BASH_SOURCE` 逐级 `readlink` 解析真实路径（否则 `dirname` 会停在 `~/.local/bin`）。日常最简形态为 `delegate --role coder --brief <brief.md> --out <out.json>`（`--dir` 默认 `.`，仅跨目录 / 多任务 `git worktree` 时显式传）；简报与输出优先放当前项目内（如 `.runtime/` 等忽略目录，或相对路径）。未安装软链时回退 `bash ~/.agents/.../run_delegate.sh`；守卫 Hook 同时放行 `delegate`、`~/.local/bin/delegate` 与 `bash <run_delegate.sh>` 三种写法。
+- **短命令 `delegate`**：`install.sh` 默认创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链；脚本用 `BASH_SOURCE` 逐级 `readlink` 解析真实路径（否则 `dirname` 会停在 `~/.local/bin`）。日常最简形态为 `delegate --role coder --brief <brief.md> --out <out.json>`（参数名固定为 `--brief` / `--out`，不要自造 `--brief-file` / `--prompt-file`；`--dir` 默认 `.`）；简报与输出优先放当前项目内（如 `.runtime/` 等忽略目录，或相对路径）。未安装软链时回退 `bash ~/.agents/.../run_delegate.sh`；守卫 Hook 同时放行 `delegate`、`~/.local/bin/delegate` 与 `bash <run_delegate.sh>` 三种写法。
 - **`agy-neon-claude` Profile**：`scout` / `fast` / `coder` 全部绑定 `claude:sonnet`（Claude Code + GLM / DeepSeek 三方模型），只有 `heavy` / `architect` 回落 AGY；守卫策略 `deny`，原生 `self` / `inherit` / `flash` 一律拦截。重度只读调研走 `delegate --role scout`（零 Gemini 消耗），极轻快查才用 `flash_lite`，禁 `flash`；用户配置 `DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1` 可默认压缩启动开销，无需每次挂命令行。
+
+### 并行走道：`--worktree` / `--worktree-name`
+- `delegate --role coder --worktree`（可加 `--worktree-name <name>` 固定走道名）让该次执行在独立 git worktree 中进行：脚本先校验 `--dir` 是 git 仓库（否则立即报错退出），从 `HEAD` 建立**分离检出**，路径固定为 `${TMPDIR:-/tmp}/delegate-worktrees/<repo_basename>/<name>`（省略 `<name>` 时自动生成），stderr 打一行 `[DELEGATE] worktree: <path>`，并在输出 JSON 中附 `worktree_path` 字段（失败报告同样携带）。
+- 脚本**绝不自动删除 worktree**——含未提交改动或新提交时更不能删；确认合入后手动 `git worktree remove <path>` 清理。多条互不碰文件的走道写法：
+  ```bash
+  delegate --role coder --brief .runtime/lane-a.md --out .runtime/lane-a.json --worktree --worktree-name lane-a &
+  delegate --role coder --brief .runtime/lane-b.md --out .runtime/lane-b.json --worktree --worktree-name lane-b &
+  wait
+  ```
+- 两个已知边界：守卫 Hook 的免弹窗白名单（`DELEGATE_AUTO_ALLOW_DELEGATE=1`）暂未收录 `--worktree` 选项，带该选项的命令回退 AGY 默认权限确认；`agy` Harness 要求 cwd 在 `$HOME` 内，`TMPDIR` 在 `$HOME` 外时 `--worktree` + `agy` 组合会被拒绝——并行走道面向 `coder`（Claude Code）等通道。
 
 ### Claude Code (`claude`)
 - **推荐非交互命令**（安全自验）：
@@ -56,7 +66,7 @@
 
 ## 3. 五段式简报模板
 
-简报与输出文件优先放当前项目目录内（如 `.runtime/` 等已忽略目录，或相对路径）；仅在非项目目录 / 需避免污染工作区时才放 `<artifactDirectoryPath>/scratch/` 或 `DELEGATE_SCRATCH_DIR`。
+简报是 Rubric-first 的：「验收」段先写质量底线（优秀标准 / 质量底线 / 反模式），「范围」段写明 owned files 与 no-touch 清单，让执行模型动手前就知道怎样算做好、什么绝不允许、并行走道各自能碰哪些文件。简报与输出文件优先放当前项目目录内（如 `.runtime/` 等已忽略目录，或相对路径）；仅在非项目目录 / 需避免污染工作区时才放 `<artifactDirectoryPath>/scratch/` 或 `DELEGATE_SCRATCH_DIR`。
 
 ```markdown
 ## 目标
@@ -64,9 +74,13 @@
 
 ## 验收
 在当前目录运行: <命令>  (期望: <全绿 / 输出X>)
+质量底线（Rubric-first，动手前先定）:
+- 优秀标准: <怎样算做好，如「附带复现用例」「零越界改动」>
+- 质量底线: <不可妥协项，如「全量测试全绿」「既有断言零改动」>
+- 反模式: <禁止出现，如「硬编码凑通过」「删/弱化断言」「吞异常」>
 
 ## 范围
-只允许修改: <文件列表>。禁止: 修改测试 / 其他文件 / 新建文件 / 改公开签名 / 装依赖。
+owned files: 只允许修改: <文件列表>。no-touch list: <并行其他走道占用的文件，禁改>。禁止: 修改测试 / 新建文件 / 改公开签名 / 装依赖。
 
 ## 背景（可选，只放必要事实）
 <已知根因、文件:行号、主会话已拍板的决定>
@@ -89,7 +103,7 @@
 输出 ≤40 行清单，每项写「文件:行号 → 现状问题 → 建议改法 → 风险」，并标出最值得先做的 1–3 项。不需要跑测试。
 
 ## 范围
-只允许修改: 无（只读）。禁止: 编辑或新建文件 / 装依赖 / 直接重构（落地另开 `coder` 任务）。
+owned files: 无（只读）。禁止: 编辑或新建文件 / 装依赖 / 直接重构（落地另开 `coder` 任务）。
 
 ## 背景（可选，只放必要事实）
 <最近的改动、性能或维护痛点、已知约束>
@@ -108,7 +122,7 @@
 在当前目录运行: <测试命令>  (期望: 全绿；新用例在无网络、无真实凭据下可重复通过)
 
 ## 范围
-只允许修改: <测试文件>、<夹具/桩文件>。禁止: 修改生产代码（发现缺陷只记录不改）/ 弱化或跳过既有断言 / 新建依赖。
+owned files: 只允许修改: <测试文件>、<夹具/桩文件>。no-touch list: <生产代码，留给其他走道>。禁止: 弱化或跳过既有断言 / 新建依赖。
 
 ## 背景（可选，只放必要事实）
 <入口文件:行号、依赖替身方式、环境坑（代理变量、端口占用、时区）>
@@ -127,7 +141,7 @@
 逐项回答，每条给文件:行号与可复现的失败场景：1) 哪些断言被弱化、跳过或特判？2) 有没有硬编码、吞异常、静默降级？3) 边界与失败路径是否未覆盖？4) 哪些改动超出简报范围、哪些是顺手重构？每条标「阻断 / 应改 / 可选」；确实没有就写「未发现」，不要凑数。
 
 ## 范围
-只允许修改: 无（只读）。禁止: 修改任何文件 / 改变状态的命令（git add/commit/push、装依赖、删文件）。
+owned files: 无（只读）。禁止: 修改任何文件 / 改变状态的命令（git add/commit/push、装依赖、删文件）。
 
 ## 背景（可选，只放必要事实）
 <原任务简报、允许修改的文件清单、实现者汇报原文、已知取舍>

@@ -24,6 +24,11 @@ Legacy Presets (backward compatible):
 Options:
   --dir <path>           Target working directory (default: .; pass it only for a worktree or a
                          run in another directory)
+  --worktree             Run the delegated agent in a fresh detached git worktree of --dir, created
+                         from HEAD under ${TMPDIR:-/tmp}/delegate-worktrees/<repo_basename>/<name>.
+                         The worktree is never auto-deleted while it holds uncommitted changes or
+                         new commits; clean it up by hand with `git worktree remove <path>`
+  --worktree-name <name> Name of the --worktree lane (default: an auto-generated one)
   --test-cmd <cmd>       Test command prefixes Claude Code may run, comma-separated (default: from config or python3)
   --effort <level>       Claude Code reasoning effort: low|medium|high|xhigh|max (default: from config or high)
   --max-budget <usd>     Claude Code max budget in USD; 'none' or '0' disables the cap (default: from config or 1.00)
@@ -85,12 +90,16 @@ CLI_FALLBACK=""
 SHOW_CONFIG="0"
 RESOLVE_ONLY="0"
 PROGRESS_OUT=""
+WORKTREE="0"
+WORKTREE_NAME=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --role) ROLE="$2"; shift 2 ;;
     --preset) PRESET="$2"; shift 2 ;;
     --dir) WORKDIR="$2"; shift 2 ;;
+    --worktree) WORKTREE="1"; shift 1 ;;
+    --worktree-name) WORKTREE_NAME="$2"; shift 2 ;;
     --brief) BRIEF_FILE="$2"; shift 2 ;;
     --out) OUT_FILE="$2"; shift 2 ;;
     --test-cmd) CLI_TEST_CMD="$2"; shift 2 ;;
@@ -115,6 +124,15 @@ done
 # A delegated agent normally works in the directory the caller is already in; --dir is only for a
 # worktree or a run somewhere else.
 WORKDIR="${WORKDIR:-.}"
+
+if [[ "$WORKTREE" != "1" && -n "$WORKTREE_NAME" ]]; then
+  echo "Error: --worktree-name requires --worktree." >&2
+  exit 2
+fi
+if [[ -n "$WORKTREE_NAME" && ( "$WORKTREE_NAME" == -* || "$WORKTREE_NAME" == */* ) ]]; then
+  echo "Error: --worktree-name must be a single path segment, got: '$WORKTREE_NAME'." >&2
+  exit 2
+fi
 
 if [[ "$SHOW_CONFIG" == "1" ]]; then
   exec bash "$LOAD_CONFIG" --show --dir "$WORKDIR"
@@ -450,6 +468,36 @@ PY
   exit 0
 fi
 
+# A parallel lane gets its own throwaway checkout so two agents never edit the same tree. The
+# worktree is created detached from HEAD and deliberately never deleted by this script: removing
+# one that still holds uncommitted changes or new commits would lose the agent's work.
+EXEC_DIR="$ABS_WORKDIR"
+WORKTREE_PATH=""
+if [[ "$WORKTREE" == "1" ]]; then
+  repo_root="$(git -C "$ABS_WORKDIR" rev-parse --show-toplevel 2>/dev/null)" || {
+    echo "Error: --worktree requires --dir to be a git repository, but '$ABS_WORKDIR' is not one." >&2
+    exit 1
+  }
+  if [[ -z "$WORKTREE_NAME" ]]; then
+    WORKTREE_NAME="lane-$(date +%Y%m%d-%H%M%S)-$RANDOM"
+  fi
+  wt_root="${TMPDIR:-/tmp}"
+  wt_root="${wt_root%/}"
+  wt_base="${wt_root:-/tmp}/delegate-worktrees/$(basename "$repo_root")"
+  WORKTREE_PATH="${wt_base}/${WORKTREE_NAME}"
+  if [[ -e "$WORKTREE_PATH" ]]; then
+    echo "Error: worktree path already exists: $WORKTREE_PATH (pick another --worktree-name)." >&2
+    exit 1
+  fi
+  mkdir -p "$wt_base"
+  if ! git -C "$repo_root" worktree add --detach "$WORKTREE_PATH" HEAD >/dev/null; then
+    echo "Error: could not create a git worktree at $WORKTREE_PATH." >&2
+    exit 1
+  fi
+  EXEC_DIR="$WORKTREE_PATH"
+  echo "[DELEGATE] worktree: ${WORKTREE_PATH}" >&2
+fi
+
 # ---- Preflight: fail fast on a broken network path instead of letting a CLI retry for minutes ----
 # Both spellings matter: an AGY session exports the upper-case pair, a shell profile often the lower-case one.
 PROXY_VARS=(HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy)
@@ -598,8 +646,8 @@ preflight_claude() { # <endpoint url> -> 0 to launch Claude Code, otherwise 1 wi
 }
 
 check_agy_dir() {
-  if [[ "$ABS_WORKDIR" != "$HOME"* ]]; then
-    echo "Error: AGY requires --dir to be under \$HOME ($HOME), got: $ABS_WORKDIR" >&2
+  if [[ "$EXEC_DIR" != "$HOME"* ]]; then
+    echo "Error: AGY requires the working directory to be under \$HOME ($HOME), got: $EXEC_DIR" >&2
     exit 1
   fi
 }
@@ -624,6 +672,26 @@ except OSError:
     pass
 if result is not None:
     json.dump(result, sys.stdout, ensure_ascii=False)
+PY
+}
+
+# The delegated agent edited the worktree, not the caller's checkout: record where its changes
+# actually landed so the orchestrator can inspect and merge them.
+add_worktree_metadata() { # <out path> <worktree path>
+  python3 -I - "$1" "$2" <<'PY'
+import json, sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        data = json.load(handle)
+except (OSError, ValueError):
+    sys.exit(0)
+if not isinstance(data, dict) or "worktree_path" in data:
+    sys.exit(0)
+data["worktree_path"] = sys.argv[2]
+with open(sys.argv[1], "w", encoding="utf-8") as handle:
+    json.dump(data, handle, ensure_ascii=False, indent=2)
+    handle.write("\n")
 PY
 }
 
@@ -681,7 +749,7 @@ run_resolved() {
   local err_log="$8"
   local name="$9"
 
-  cd "$ABS_WORKDIR"
+  cd "$EXEC_DIR"
 
   case "$harness" in
     agy)
@@ -922,15 +990,16 @@ PY
 # The output file is the contract with the calling agent: when every channel fails it is still valid
 # JSON, naming each attempt and what to do next instead of leaving the reason on stderr only.
 # Attempts arrive as argv (the script itself already occupies stdin): target, harness, model, exit code, reason.
-write_failure_report() { # <out path> <target> <guard policy> <attempt field>...
+write_failure_report() { # <out path> <target> <guard policy> <worktree path or empty> <attempt field>...
   local out_path="$1"
   local target="$2"
   local policy="$3"
-  shift 3
-  python3 -I - "$out_path" "$target" "$policy" "$@" <<'PY'
+  local worktree_path="$4"
+  shift 4
+  python3 -I - "$out_path" "$target" "$policy" "$worktree_path" "$@" <<'PY'
 import json, sys
 
-out_path, target, policy, fields = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+out_path, target, policy, worktree_path, fields = sys.argv[1:5] + [sys.argv[5:]]
 attempts = []
 for offset in range(0, len(fields) - len(fields) % 5, 5):
     name, harness, model, exit_code, reason = fields[offset:offset + 5]
@@ -952,6 +1021,8 @@ report = {
     "attempts": attempts,
     "next": "Every channel failed. " + next_step + " Fix the channel and rerun the same command to retry.",
 }
+if worktree_path:
+    report["worktree_path"] = worktree_path
 with open(out_path, "w", encoding="utf-8") as handle:
     json.dump(report, handle, ensure_ascii=False, indent=2)
     handle.write("\n")
@@ -1005,9 +1076,10 @@ done
 
 rm -f "$ERR_LOG"
 if [[ "$SUCCEEDED" -eq 1 ]]; then
+  [[ -z "$WORKTREE_PATH" ]] || add_worktree_metadata "$ABS_OUT" "$WORKTREE_PATH"
   exit 0
 fi
-write_failure_report "$ABS_OUT" "$TARGET" "${DELEGATE_INHERIT_SUBAGENT:-rewrite}" ${ATTEMPT_FIELDS[@]+"${ATTEMPT_FIELDS[@]}"}
+write_failure_report "$ABS_OUT" "$TARGET" "${DELEGATE_INHERIT_SUBAGENT:-rewrite}" "$WORKTREE_PATH" ${ATTEMPT_FIELDS[@]+"${ATTEMPT_FIELDS[@]}"}
 echo "[FALLBACK] Every channel failed; a report was written to ${ABS_OUT}." >&2
 [[ "$LAST_RC" -ne 0 ]] || LAST_RC=1
 exit "$LAST_RC"

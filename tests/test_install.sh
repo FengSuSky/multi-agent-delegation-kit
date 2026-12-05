@@ -101,6 +101,24 @@ assert_eq "exit status" "0" "$INSTALL_RC"
 assert_eq "one begin marker" "1" "$(grep -c '<!-- BEGIN multi-agent-delegation -->' "$AGENTS_PROMPT_DST")"
 assert_eq "one end marker" "1" "$(grep -c '<!-- END multi-agent-delegation -->' "$AGENTS_PROMPT_DST")"
 
+echo "prompt and snippet sync"
+it "keeps the AGENTS.md delegation block byte-identical to the injected snippet"
+block="$(python3 -I -c '
+import re, sys
+content = open(sys.argv[1], encoding="utf-8").read()
+match = re.search(r"<!-- BEGIN multi-agent-delegation -->\n(.*?)\n<!-- END multi-agent-delegation -->", content, re.S)
+sys.stdout.write(match.group(1) if match else "")
+' "${KIT_DIR}/prompts/AGENTS.md")"
+assert_eq "block matches rules/AGENTS-snippet.md" "$(cat "${KIT_DIR}/rules/AGENTS-snippet.md")" "$block"
+
+it "keeps the core prompt within its one-screen size budget"
+size="$(wc -c < "${KIT_DIR}/prompts/AGENTS.md" | tr -d ' ')"
+if [[ "$size" -lt 2900 ]]; then
+  TEST_PASS=$((TEST_PASS + 1))
+else
+  _fail "AGENTS.md stays under the ~2.8KB one-screen budget" "$size bytes" "< 2900 bytes"
+fi
+
 echo "hook installation"
 it "installs the guard hook for both guarded tools with --with-hooks"
 install_kit --skill-only --with-hooks

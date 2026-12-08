@@ -74,8 +74,8 @@
 - **权限规则是 `command(<前缀>)`**：每次点「始终允许」存下的是整条命令，简报路径一变就要重新确认；用前缀规则或守卫 Hook（见第 6 节）才能一次解决。
 
 ### Cursor Agent CLI (`agent`)
-- `-p --trust` 且不加 `--force` 时受 `~/.cursor/cli-config.json` allowlist 限制无法跑测试，由主会话验收。
-- **自动审查开关**：`config.env` 写 `DELEGATE_CURSOR_AUTO_REVIEW=1` 时脚本向 `agent` 透传 `--auto-review`（默认 `0` 不传）；可与 `DELEGATE_CURSOR_SANDBOX=enabled` 的 `--sandbox` 组合，是否真正跑测试仍受 allowlist 约束。
+- `-p --trust` 且不加 `--force` 时受 `~/.cursor/cli-config.json` allowlist 约束：若未在 `permissions.allow` 中放行测试命令，只能改代码、由主会话另派 `coder` 跑测；**实机已验证**在 `~/.cursor/cli-config.json` 放行 `Shell(python3)`、`Shell(git status)` 等安全白名单并搭配 `DELEGATE_CURSOR_SANDBOX=enabled` 后，Cursor `heavy` 可直接执行只读 Git 与单测自验。
+- **自动审查开关（实机边界）**：`config.env` 写 `DELEGATE_CURSOR_AUTO_REVIEW=1` 时脚本向 `agent` 透传 `--auto-review`（默认 `0` 不传）。**实机验证**：在 `cursor:auto` 或无 team 权限的个人账号下，传入 `--auto-review` 会在 stderr 输出 `Auto-review is unavailable for this session (it requires a classifier-capable model and team permission). Falling back to Allowlist.` 并自动回退到 Allowlist；因此个人账号应保持 `DELEGATE_CURSOR_AUTO_REVIEW=0`，直接通过 `--sandbox enabled` + 下方 `~/.cursor/cli-config.json` 白名单放行安全命令即可。
 - 单次存在 ~10–60k 固定系统上下文开销；支持 `--mode plan`、`--mode ask`、`-w/--worktree`、`--resume <session_id>`。
 - **启动前预检（`preflight_cursor`）**：无论 `DELEGATE_PREFLIGHT_TIMEOUT` 是否为 `0`，都先检查 `PATH` 里有没有 `agent`，缺失时立即以 `agent CLI not found in PATH` 失败并允许降级；随后检查继承的本地回环代理端口，不通时先执行 `DELEGATE_PROXY_ENSURE_CMD` 拉起隧道（等不到就带原因失败），避免 `agent` 对着死端口空转。
 - **注入非交互派发协议**：默认把与 Claude Code 相同的 `DISPATCH_PROTOCOL`（不提澄清问题、取最安全假设、末行 `STATUS: done|partial|blocked`）拼在简报头部；`--no-dispatch-protocol` 或 `DELEGATE_DISPATCH_PROTOCOL=0` 关闭。简报通过 `-- "$prompt"` 传入，`---` / `-` 开头的简报不会被当成 CLI 选项。
@@ -86,14 +86,15 @@
   {
     "permissions": {
       "allow": [
+        "Shell(python3)",
+        "Shell(pytest)",
+        "Shell(uv)",
         "Shell(npm test)",
         "Shell(npm run)",
         "Shell(node --test)",
         "Shell(git status)",
         "Shell(git diff)",
-        "Shell(git log)",
-        "Shell(git add)",
-        "Shell(git commit)"
+        "Shell(git log)"
       ],
       "deny": [
         "Shell(git push)",
@@ -101,7 +102,6 @@
         "Shell(git clean)",
         "Shell(git add -A)",
         "Shell(git add .)",
-        "Shell(--force)",
         "Shell(rm -rf)"
       ]
     }

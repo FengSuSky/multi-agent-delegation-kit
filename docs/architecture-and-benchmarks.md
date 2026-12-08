@@ -91,7 +91,7 @@ multi-agent-delegation-kit/
 ├── docs/architecture-and-benchmarks.md
 └── skill/multi-agent-delegation/
     ├── SKILL.md
-    ├── profiles/                      # agy-cursor-zhipu / agy-neon-claude / claude-deepseek-glm / agy-only
+    ├── profiles/                      # agy-cursor-deepseek / agy-deepseek
     ├── references/delegation-best-practices.md
     └── scripts/{run_delegate.sh,load_config.sh,guard_subagent.py}
 ```
@@ -99,10 +99,10 @@ multi-agent-delegation-kit/
 **极限省 Gemini 方案一键安装**：
 
 ```bash
-bash ./install.sh --profile agy-neon-claude --with-prompts --with-hooks
+bash ./install.sh --profile agy-deepseek --with-prompts --with-hooks
 ```
 
-- `--profile agy-neon-claude`：写入用户级配置，`scout` / `fast` / `coder` 全部绑定 Claude Code + 三方模型，只有 `heavy` / `architect` 回落 AGY。
+- `--profile agy-deepseek`：写入用户级配置，`scout` / `fast` / `coder` 全部绑定 Claude Code + 三方模型，只有 `heavy` / `architect` 回落 AGY。
 - `--with-prompts`：把 `prompts/AGENTS.md` / `prompts/CLAUDE.md` 安装到 `~/.gemini/AGENTS.md` / `~/.claude/CLAUDE.md`（已有文件先备份为 `.bak.<ts>`）。
 - `--with-hooks`：安装 AGY PreToolUse 守卫 Hook，用机制拦住原生 `self` / `inherit` / `flash` 子代理。
 - **短命令 `delegate`**：`install.sh` 创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链；脚本逐级解析软链定位真实目录，`delegate --role coder ...` 与长命令等价，未安装时回退 `bash ~/.agents/.../run_delegate.sh`。

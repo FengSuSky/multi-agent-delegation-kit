@@ -186,14 +186,14 @@ decision="$(printf '%s' "$payload" | python3 -I "${INSTALLED_SKILL}/scripts/guar
 assert_eq "decision of the installed hook" '{"decision": "allow", "overwrite": {"Model": "flash"}}' "$decision"
 
 echo "profile initialization"
-it "recognizes the agy-neon-claude profile on a dry run"
+it "recognizes the agy-deepseek profile on a dry run"
 rm -f "$USER_CFG"
-install_kit --skill-only --profile agy-neon-claude --dry-run
+install_kit --skill-only --profile agy-deepseek --dry-run
 assert_eq "exit status" "0" "$INSTALL_RC"
-assert_contains "dry run announces the profile" "from profile 'agy-neon-claude'" "$(cat "$LOG")"
+assert_contains "dry run announces the profile" "from profile 'agy-deepseek'" "$(cat "$LOG")"
 
-it "writes the agy-neon-claude profile into user config on first install"
-install_kit --skill-only --profile agy-neon-claude
+it "writes the agy-deepseek profile into user config on first install"
+install_kit --skill-only --profile agy-deepseek
 assert_eq "exit status" "0" "$INSTALL_RC"
 assert_contains "scout runs on Claude Code" "DELEGATE_ROLE_SCOUT=claude:sonnet" "$(cat "$USER_CFG")"
 assert_contains "coder runs on Claude Code" "DELEGATE_ROLE_CODER=claude:sonnet" "$(cat "$USER_CFG")"

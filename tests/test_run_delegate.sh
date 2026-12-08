@@ -913,8 +913,8 @@ unset STUB_AGENT_MODE
 assert_eq "cursor->claude fallback exit" "0" "$RUN_RC"
 assert_eq "claude took over" "done by claude" "$(json_field result "$OUT")"
 
-it "tri profile: scout skips the same-channel heavy hop and falls back to claude fast with medium effort"
-cp "${SKILL_DIR}/profiles/tri-neon-deepseek-cursor.env" "$USER_CFG_FILE"
+it "agy-cursor-deepseek profile: scout skips the same-channel heavy hop and falls back to claude fast with medium effort"
+cp "${SKILL_DIR}/profiles/agy-cursor-deepseek.env" "$USER_CFG_FILE"
 export STUB_AGENT_MODE=quota_429
 run_delegate --role scout
 unset STUB_AGENT_MODE
@@ -923,8 +923,8 @@ assert_contains "claude took over" "done by claude" "$(json_field result "$OUT")
 assert_contains "the identical cursor:auto heavy hop is skipped" "Skipping 'heavy'" "$(run_log)"
 assert_eq "fast's configured effort is used" "medium" "$(effort_value_passed_to_claude)"
 
-it "tri profile: coder falls back to Cursor auto heavy on quota 429"
-cp "${SKILL_DIR}/profiles/tri-neon-deepseek-cursor.env" "$USER_CFG_FILE"
+it "agy-cursor-deepseek profile: coder falls back to Cursor auto heavy on quota 429"
+cp "${SKILL_DIR}/profiles/agy-cursor-deepseek.env" "$USER_CFG_FILE"
 export STUB_CLAUDE_MODE=quota_429
 run_delegate --role coder
 unset STUB_CLAUDE_MODE

@@ -18,10 +18,10 @@
 
 ## 2. 各 CLI 实测要点与踩坑
 
-### 委派入口：`delegate` 短命令与 `agy-neon-claude` Profile
+### 委派入口：`delegate` 短命令与 `agy-deepseek` / `agy-cursor-deepseek` Profile
 - **短命令 `delegate`**：`install.sh` 默认创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链；脚本用 `BASH_SOURCE` 逐级 `readlink` 解析真实路径（否则 `dirname` 会停在 `~/.local/bin`）。日常最简形态为 `delegate --role coder --brief <brief.md> --out <out.json>`（参数名固定为 `--brief` / `--out`，不要自造 `--brief-file` / `--prompt-file`；`--dir` 默认 `.`）；简报与输出优先放当前项目内（如 `.runtime/` 等忽略目录，或相对路径）。未安装软链时回退 `bash ~/.agents/.../run_delegate.sh`；守卫 Hook 同时放行 `delegate`、`~/.local/bin/delegate` 与 `bash <run_delegate.sh>` 三种写法。
-- **`agy-neon-claude` Profile**：`scout` / `fast` / `coder` 全部绑定 `claude:sonnet`（Claude Code + GLM / DeepSeek 三方模型），只有 `heavy` / `architect` 回落 AGY；守卫策略 `deny`，原生 `self` / `inherit` / `flash` 一律拦截。重度只读调研走 `delegate --role scout`（零 Gemini 消耗），极轻快查才用 `flash_lite`，禁 `flash`；用户配置 `DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1` 可默认压缩启动开销，无需每次挂命令行。
-- **`tri-neon-deepseek-cursor` Profile（三方协同）**：AGY Neon 主会话只做澄清、拆解与独立验收；`fast` / `coder` 绑定 `claude:sonnet`（DeepSeek 等 Anthropic 兼容端点，`fast` effort 为 `medium`，`coder` 默认 `high`）；`scout` / `heavy` / `architect` 绑定 `cursor:auto`。默认 `DELEGATE_DEFAULT_FALLBACK=heavy,fast` 构成对称降级：`cursor:auto` 的 `scout` 遇 429 时跳过同 `harness:model` 的 `heavy`，直接回退 `claude:sonnet` 的 `fast`；`coder` 的 `claude:sonnet` 遇 429 时回退 `cursor:auto` 的 `heavy`。守卫策略 `deny`，原生子代理一律拦截。
+- **`agy-deepseek` Profile**：`scout` / `fast` / `coder` 全部绑定 `claude:sonnet`（Claude Code + GLM / DeepSeek 三方模型），只有 `heavy` / `architect` 回落 AGY；守卫策略 `deny`，原生 `self` / `inherit` / `flash` 一律拦截。重度只读调研走 `delegate --role scout`（零 Gemini 消耗），极轻快查才用 `flash_lite`，禁 `flash`；用户配置 `DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1` 可默认压缩启动开销，无需每次挂命令行。
+- **`agy-cursor-deepseek` Profile（三方协同）**：AGY Neon 主会话只做澄清、拆解与独立验收；`fast` / `coder` 绑定 `claude:sonnet`（DeepSeek 等 Anthropic 兼容端点，`fast` effort 为 `medium`，`coder` 默认 `high`）；`scout` / `heavy` / `architect` 绑定 `cursor:auto`。默认 `DELEGATE_DEFAULT_FALLBACK=heavy,fast` 构成对称降级：`cursor:auto` 的 `scout` 遇 429 时跳过同 `harness:model` 的 `heavy`，直接回退 `claude:sonnet` 的 `fast`；`coder` 的 `claude:sonnet` 遇 429 时回退 `cursor:auto` 的 `heavy`。守卫策略 `deny`，原生子代理一律拦截。
 
 ### 并行走道：`--worktree` / `--worktree-name`
 - `delegate --role coder --worktree`（可加 `--worktree-name <name>` 固定走道名）让该次执行在独立 git worktree 中进行：脚本先校验 `--dir` 是 git 仓库（否则立即报错退出），从 `HEAD` 建立**分离检出**，路径固定为 `${TMPDIR:-/tmp}/delegate-worktrees/<repo_basename>/<name>`（省略 `<name>` 时自动生成），stderr 打一行 `[DELEGATE] worktree: <path>`，并在输出 JSON 中附 `worktree_path` 字段（失败报告同样携带）。

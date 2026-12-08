@@ -37,10 +37,10 @@ description: >-
   4. 用户级核心 MD：`~/.gemini/AGENTS.md`、`~/.claude/CLAUDE.md`
 - **切换订阅组合 Profile**：
   ```bash
-  # 查看内置组合方案（agy-cursor-zhipu / agy-neon-claude / claude-cursor-auto / claude-deepseek-glm / tri-neon-deepseek-cursor / agy-only）
+  # 查看内置组合方案（agy-cursor-deepseek / agy-deepseek）
   bash ~/.agents/skills/multi-agent-delegation/scripts/load_config.sh --list-profiles
   # 应用方案到用户级配置（加 --force 覆盖已有）
-  bash ~/.agents/skills/multi-agent-delegation/scripts/load_config.sh --use-profile claude-deepseek-glm --force
+  bash ~/.agents/skills/multi-agent-delegation/scripts/load_config.sh --use-profile agy-cursor-deepseek --force
   ```
 - **短命令 `delegate`（优先使用）**：`install.sh` 默认创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链。确认 `~/.local/bin` 在 `PATH` 后，下文所有 `bash ~/.agents/.../run_delegate.sh` 示例均可简写为 `delegate`；未安装软链时回退长命令，参数完全一致（脚本会逐级解析软链定位自身目录）。
 - **脚本自动生效**：`run_delegate.sh` 安全解析 `config.env`（不执行任意 shell 代码），自动应用角色绑定（`harness:model`）、Claude 多国产端点（`*_BASE_URL` / `*_API_KEY_ENV`）、禁用 Harness/角色自动分流与默认参数。
@@ -83,8 +83,8 @@ description: >-
 | 异构交叉 Review | 跨模型家族互审 | 绝不让写代码的同源模型自审（例如 GLM/DeepSeek 写的 → 主会话或 Sonnet 审） |
 
 > 注：
-> - **三方协同（`tri-neon-deepseek-cursor` Profile）**：AGY Neon 主会话只做需求澄清、任务拆解与独立验收；`fast` / `coder` 绑定 Claude Code + DeepSeek（`fast` 用 `medium` effort，`coder` 默认 `high`）；`scout` / `heavy` / `architect` 绑定 Cursor `auto`（只读侦察、2–3 轮熔断攻坚、只读规划）。`DELEGATE_DEFAULT_FALLBACK=heavy,fast` 是对称回退：`cursor:auto` 耗尽时跳过同通道 `heavy`、直接回退 `claude:sonnet` 的 `fast`；`claude:sonnet` 耗尽时回退 `cursor:auto` 的 `heavy`。接力剧本：Neon 澄清拆解 → `scout` 只读定位 → `coder` 实现自测 → 2–3 轮不绿升级 `heavy` → Neon 独立验收，高风险取舍交给 `architect`。
-> - **极限省 Gemini 方案（`agy-neon-claude` Profile）**：`scout` / `fast` / `coder` 全部绑定 Claude Code + 三方模型，只有 `heavy` / `architect` 回落 AGY。重度只读调研走 `delegate --role scout`（Claude Code + 三方模型，零 Gemini 消耗），极轻快查仅用 `invoke_subagent(TypeName="research", Model="flash_lite")`，禁 `flash`；用户配置 `DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1` 可默认压缩启动开销，无需在命令行重复传参。
+> - **三方协同（`agy-cursor-deepseek` Profile）**：AGY Neon 主会话只做需求澄清、任务拆解与独立验收；`fast` / `coder` 绑定 Claude Code + DeepSeek（`fast` 用 `medium` effort，`coder` 默认 `high`）；`scout` / `heavy` / `architect` 绑定 Cursor `auto`（只读侦察、2–3 轮熔断攻坚、只读规划）。`DELEGATE_DEFAULT_FALLBACK=heavy,fast` 是对称回退：`cursor:auto` 耗尽时跳过同通道 `heavy`、直接回退 `claude:sonnet` 的 `fast`；`claude:sonnet` 耗尽时回退 `cursor:auto` 的 `heavy`。接力剧本：Neon 澄清拆解 → `scout` 只读定位 → `coder` 实现自测 → 2–3 轮不绿升级 `heavy` → Neon 独立验收，高风险取舍交给 `architect`。
+> - **极限省 Gemini 方案（`agy-deepseek` Profile）**：`scout` / `fast` / `coder` 全部绑定 Claude Code + 三方模型，只有 `heavy` / `architect` 回落 AGY。重度只读调研走 `delegate --role scout`（Claude Code + 三方模型，零 Gemini 消耗），极轻快查仅用 `invoke_subagent(TypeName="research", Model="flash_lite")`，禁 `flash`；用户配置 `DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1` 可默认压缩启动开销，无需在命令行重复传参。
 > - **`/swarm` 边界**：日常路由仍走 `scout` / `coder`（原生 swarm 开销大）；在 Antigravity 中遇到**大型跨模块改造**（多模块并行、长周期）时，主动建议用户改用 `/swarm` 编排。
 > - 细小单点改动由主会话直接完成，避免委派固定开销。
 > - 旧版 `--preset`（`hydrogen-low` / `hydrogen` / `glm` / `glm-opus` / `sonnet-agy` / `sonnet-cursor` / `opus-plan`）仍完整保留向下兼容。

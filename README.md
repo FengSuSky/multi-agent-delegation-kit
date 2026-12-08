@@ -14,16 +14,17 @@
 
 | 通用角色 (`--role`) | 职责定位 | 典型选型思路 |
 | :--- | :--- | :--- |
-| **`scout`** | **纯只读分析**：代码地图、大日志/测试报告根因定位、大快照 diff 摘要、文档盘点（**禁止**跑需本地端口或家目录配置的测试） | 极快便宜、隔离大输出（AGY Hydrogen-low / DeepSeek-Chat / 原生 `research` + `flash_lite`） |
-| **`fast`** | 细微杂活、补单测、中小型确定性改动 | 低成本 + 终端自验（AGY Hydrogen / DeepSeek-Chat） |
+| **`scout`** | **纯只读分析**：代码地图、大日志/测试报告根因定位、大快照 diff 摘要、文档盘点、反迎合交叉审查（**禁止**跑需本地端口或家目录配置的测试） | 极快便宜、隔离大输出（Cursor `auto` `--mode ask` / DeepSeek-Chat / AGY Hydrogen-low / 原生 `research` + `flash_lite`） |
+| **`fast`** | 细微杂活、补单测、中小型确定性改动 | 低成本 + 终端自验（DeepSeek-Chat `effort=medium` / AGY Hydrogen） |
 | **`coder`** | **统一 Act 执行通道**：多文件实现 + 自测闭环、**全量测试/评测跑批**、**常规 Git 整理收尾**（精准 `git add` / 分批 `commit` / 仅授权时 `push`） | 强 Harness（Claude Code）× 国内高性价比 Coding Plan（智谱 GLM / Kimi / DeepSeek / MiniMax） |
-| **`heavy`** | `coder` 连续 2–3 轮自修不绿时的熔断升级 | 稀缺旗舰编程模型（Sonnet / GLM-5.4 / Cursor） |
-| **`architect`** | 高风险架构、跨模块权衡（只读 Plan 模式） | 最强推理旗舰（Opus / Neon），主会话先提炼高密度上下文再拍板 |
+| **`heavy`** | `coder` 连续 2–3 轮自修不绿时的熔断升级 | 稀缺旗舰编程模型 / 异构模型池（Cursor `auto` / Sonnet / GLM-5.4） |
+| **`architect`** | 高风险架构、跨模块权衡（只读 Plan 模式） | 最强推理旗舰（Cursor `auto` `--mode plan` / Opus / Neon），主会话先提炼高密度上下文再拍板 |
 
-### 内置 5 套开箱即用 Profile（面向多订阅场景）
+### 内置 6 套开箱即用 Profile（面向多订阅场景）
+- **`tri-neon-deepseek-cursor`**（**三方协同推荐方案**：AGY Neon + Claude Code DeepSeek + Cursor `auto`）：AGY Neon 主会话负责需求澄清、架构决策、任务拆解与独立验收；Claude Code（DeepSeek）承担 `fast`（`effort=medium`）与 `coder`（`effort=high`）主力写码、全量测试与 Git 收尾；Cursor CLI `auto` 承担 `scout`（`--mode ask` 只读侦察/反迎合审查）、`heavy`（熔断攻坚）与 `architect`（`--mode plan` 只读规划）。默认 `DELEGATE_DEFAULT_FALLBACK=heavy,fast` 构成**对称降级**：`cursor:auto` 耗尽跳过同通道 `heavy` 回退 DeepSeek `fast`，`claude:sonnet` 耗尽回退 Cursor `heavy`。
 - **`agy-cursor-zhipu`**（作者本机实战方案）：AGY 负责主控/侦察/轻量兜底 + Claude Code 接智谱 GLM 做主力写码 + AGY/Cursor Sonnet 攻坚 + Opus 只读拍板。
 - **`agy-neon-claude`**（极限节省 Gemini 配额）：AGY Neon 只做需求澄清、架构决策、任务拆解与独立验收；`scout`/`fast`/`coder` 全部交给 Claude Code + 三方模型（GLM / DeepSeek）执行，仅 `heavy`/`architect` 回落到 AGY Sonnet / Opus。守卫策略为 `deny`，原生 `self`/`inherit`/`flash` 子代理一律拦截，避免消耗 Gemini Hydrogen 高思考额度；profile 默认写入 `DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1` 加速冷启动。
-- **`claude-cursor-auto`**（Claude Code 主力 + Cursor `auto` 异构补位）：`scout`/`fast`/`coder` 全部走 Claude Code（按角色分档 `effort`），`heavy`（熔断攻坚 & 默认 429 兜底）与 `architect`（`--mode plan` 只读规划）走 Cursor CLI `auto` 模式并开启 `DELEGATE_CURSOR_SANDBOX=enabled`，支持 `stream-json` 进度心跳。
+- **`claude-cursor-auto`**（Claude Code 主力 + Cursor `auto` 异构补位）：`scout`/`fast`/`coder` 全部走 Claude Code（按角色分档 `effort`），`heavy`（熔断攻坚 & 默认 429 兜底）与 `architect`（`--mode plan` 只读规划）走 Cursor CLI `auto` 模式并开启 `DELEGATE_CURSOR_SANDBOX=enabled`，支持 `preflight_cursor`、`DISPATCH_PROTOCOL` 注入、`stream-json` 进度心跳与异常错误提取。
 - **`claude-deepseek-glm`**（纯 Claude Code + 国产多模型）：`scout`/`fast` 走 DeepSeek Anthropic 兼容端点，`coder` 走智谱 GLM / Kimi 等 Coding Plan，同一台机器按角色自动切换不同端点与环境变量。
 - **`agy-only`**（零外部依赖兜底方案）：仅需 AGY 订阅，全角色平滑运行。
 
@@ -45,21 +46,21 @@ cd multi-agent-delegation-kit
 # 1. 预览安装动作（不落盘）
 bash ./install.sh --with-rules --with-hooks --profile agy-cursor-zhipu --dry-run
 
-# 2. 按你的订阅组合一键安装（可选 profile：agy-cursor-zhipu | agy-neon-claude | claude-cursor-auto | claude-deepseek-glm | agy-only）
+# 2. 按你的订阅组合一键安装（可选 profile：tri-neon-deepseek-cursor | agy-cursor-zhipu | agy-neon-claude | claude-cursor-auto | claude-deepseek-glm | agy-only）
 #    --with-hooks 安装 AGY 守卫 Hook（不用 AGY 主会话时去掉即可）
-bash ./install.sh --with-rules --with-hooks --profile agy-cursor-zhipu
+bash ./install.sh --with-rules --with-hooks --profile tri-neon-deepseek-cursor
 
 # 若只想安装 Skill 与用户配置、不想修改你的全局 AGENTS.md / CLAUDE.md / hooks.json：
 bash ./install.sh --skill-only --profile claude-deepseek-glm
 
-# 新电脑复用「AGY Neon 主会话 + Claude Code 三方执行层」极限省配额方案：
+# 新电脑复用「AGY Neon + DeepSeek + Cursor Auto」三方协同或「AGY Neon + Claude Code」省配额方案：
 # --with-prompts 会把完整核心提示词备份安装到 ~/.gemini/AGENTS.md 与 ~/.claude/CLAUDE.md（已有文件自动备份为 .bak.<ts>）
-bash ./install.sh --profile agy-neon-claude --with-prompts --with-hooks
+bash ./install.sh --profile tri-neon-deepseek-cursor --with-prompts --with-hooks
 ```
 
 > `--with-prompts` 与 `--with-rules`、`--with-hooks`、`--profile` 等选项完全正交：前者安装 `prompts/` 下的完整提示词模板，后者只幂等注入规则块；同时传入时先装提示词再注入规则，不会产生重复的 `<!-- BEGIN/END multi-agent-delegation -->` 块。
 
-> **短命令 `delegate`**：`install.sh` 会自动创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链（若目标已存在且不是软链，先备份为 `.bak.<ts>`）。确认 `~/.local/bin` 在 `PATH` 后，即可把冗长的 `bash ~/.agents/.../run_delegate.sh` 简写为 `delegate`。日常最简形态为 `delegate --role coder --brief <brief.md> --out <out.json>`（`--dir` 默认 `.`）；互不碰文件的并行写任务各加 `--worktree`（可 `--worktree-name <name>`），脚本从 `HEAD` 建立独立 git worktree 走道并在输出 JSON 附 `worktree_path`，且绝不自动删除含改动的 worktree。配合 `DELEGATE_AUTO_ALLOW_DELEGATE=1`，AGY 守卫 Hook 对规范形式的 `delegate ...` 同样**免权限弹窗并绕过沙箱**；安全校验与长命令完全一致（已知角色、已知选项、路径停留在工作区/scratch、不含自定义 `--test-cmd`、不含 shell 元字符）。
+> **短命令 `delegate` 与并发 `--worktree`**：`install.sh` 会自动创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链（若目标已存在且不是软链，先备份为 `.bak.<ts>`）。确认 `~/.local/bin` 在 `PATH` 后，即可把冗长的 `bash ~/.agents/.../run_delegate.sh` 简写为 `delegate`。日常最简形态为 `delegate --role coder --brief <brief.md> --out <out.json>`（`--dir` 默认 `.`）；互不碰文件的并行写任务各加 `--worktree`（可 `--worktree-name <name>`），脚本从 `HEAD` 建立独立 git worktree 走道并在输出 JSON 附 `worktree_path`，且绝不自动删除含改动的 worktree。若项目存在 `.agents/delegation/worktree-setup.sh` 或 `.cursor/worktrees.json`，创建 worktree 后会自动在隔离目录内执行初始化（传入 `ROOT_WORKTREE_PATH` / `DELEGATE_REPO_ROOT` / `DELEGATE_WORKTREE_PATH`；失败即中止且保留 worktree），可用 `--skip-worktree-setup` 或 `DELEGATE_SKIP_WORKTREE_SETUP=1` 跳过。配合 `DELEGATE_AUTO_ALLOW_DELEGATE=1`，AGY 守卫 Hook 对规范形式的 `delegate ...`（含 `--worktree` / `--worktree-name` / `--skip-worktree-setup`）同样**免权限弹窗并绕过沙箱**；安全校验与长命令完全一致（已知角色、已知选项、路径停留在工作区/scratch、不含自定义 `--test-cmd`、不含 shell 元字符）。
 
 > **安全升级**：拉取最新代码后运行 `git pull && bash ./install.sh --with-rules --with-hooks`（或 `--skill-only`）即可幂等升级。
 > - `install.sh` **绝不会覆盖**你的 `~/.config/multi-agent-delegation/{config.env,overrides.md}`；
@@ -79,10 +80,11 @@ bash ./install.sh --profile agy-neon-claude --with-prompts --with-hooks
 
 | 层级 | 路径 | 用途 |
 | :--- | :--- | :--- |
-| **用户级** | `~/.config/multi-agent-delegation/config.env` | 配置 5 角色绑定（`DELEGATE_ROLE_*=harness:model`）、按角色端点（`*_BASE_URL` / `*_API_KEY_ENV`）、禁用 Harness/预设、默认预算与超时、Claude Code 启动裁剪（`DELEGATE_NO_SKILLS` / `DELEGATE_STRICT_MCP`）及 Cursor CLI 沙箱（`DELEGATE_CURSOR_SANDBOX=enabled|disabled`） |
+| **用户级** | `~/.config/multi-agent-delegation/config.env` | 配置 5 角色绑定（`DELEGATE_ROLE_*=harness:model`）、按角色端点（`*_BASE_URL` / `*_API_KEY_ENV`）与 `*_EFFORT`、禁用 Harness/预设、默认预算与超时、Claude Code 启动裁剪（`DELEGATE_NO_SKILLS` / `DELEGATE_STRICT_MCP`）、Cursor CLI 沙箱与审查开关（`DELEGATE_CURSOR_SANDBOX=enabled\|disabled`、`DELEGATE_CURSOR_AUTO_REVIEW=0\|1`）及 worktree 初始化跳过（`DELEGATE_SKIP_WORKTREE_SETUP`） |
 | **用户级** | `~/.config/multi-agent-delegation/overrides.md` | 自然语言个人偏好（渠道配额备注、自定义路由习惯），与 `~/.gemini/AGENTS.md` / `~/.claude/CLAUDE.md` 自动联动 |
 | **项目级** | `<repo>/.agents/delegation/config.env` | 覆盖当前项目的测试与本地 Git 安全白名单命令（如 `DELEGATE_DEFAULT_TEST_CMD=npm test,npm run,node --test,git status,git diff,git log,git add,git commit`）、预算上限或单角色模型 |
 | **项目级** | `<repo>/.agents/delegation/overrides.md` | 当前项目的验收命令、禁改目录与升级策略，与 `<repo>/AGENTS.md` / `<repo>/CLAUDE.md` 自动联动 |
+| **项目级** | `<repo>/.agents/delegation/worktree-setup.sh`（或 `.cursor/worktrees.json`） | `--worktree` 创建独立走道后自动在隔离目录执行环境初始化（优先 `.agents/delegation/worktree-setup.sh`，其次解析 `.cursor/worktrees.json` 的 `setup-worktree-unix` / `setup-worktree`，自动注入 `ROOT_WORKTREE_PATH` / `DELEGATE_REPO_ROOT` / `DELEGATE_WORKTREE_PATH`） |
 
 ### 常用配置与调试命令
 ```bash
@@ -110,6 +112,10 @@ delegate --progress .runtime/out.json
 # 为某个项目初始化项目级配置模板（不覆盖已有文件）
 bash ~/.agents/skills/multi-agent-delegation/scripts/load_config.sh --init-project /path/to/your-project
 ```
+
+> **Cursor CLI 工程化对齐与实机避坑**：
+> - `run_delegate.sh` 的 `cursor` 通道内置 `preflight_cursor`（缺失 `agent` 快速失败并降级、本地回环代理中断时自动触发 `DELEGATE_PROXY_ENSURE_CMD`）、自动注入非交互 `DISPATCH_PROTOCOL` 并以 `-- "$prompt"` 安全传参，且在无 `result` 事件时从 `events.jsonl` 提取 error 事件或非 JSON 报错尾部（登录失效自动触发 fallback）。
+> - **自验白名单**：实机验证在个人账号 / `cursor:auto` 下传入 `--auto-review` 会触发服务端提示 `Auto-review is unavailable ... Falling back to Allowlist.`，因此推荐保持 `DELEGATE_CURSOR_AUTO_REVIEW=0`，直接通过 `--sandbox enabled` + `~/.cursor/cli-config.json` 的 `permissions.allow`/`deny` 放行只读 Git 与安全单测命令（示例与避坑见 [delegation-best-practices.md](skill/multi-agent-delegation/references/delegation-best-practices.md#cursor-agent-cli-agent)）。
 
 > **安全保证**：
 > - `config.env` 采用白名单 `KEY=VALUE` 解析（不执行 `source` / `eval`），克隆陌生仓库也不会触发命令注入；
@@ -155,14 +161,14 @@ multi-agent-delegation-kit/
     └── multi-agent-delegation/        # 可直接安装至 ~/.agents/skills/ 的标准 Skill 包
         ├── SKILL.md                   # 配置加载、5 角色路由表、降级链、多轮复用、5 步执行流与安全红线
         ├── hooks.json                 # AGY 守卫 Hook 模板（--with-hooks 合并进 ~/.gemini/config/hooks.json）
-        ├── profiles/                  # 内置订阅组合（agy-cursor-zhipu / agy-neon-claude / claude-cursor-auto / claude-deepseek-glm / agy-only）
+        ├── profiles/                  # 内置 6 套订阅组合（tri-neon-deepseek-cursor / agy-cursor-zhipu / agy-neon-claude / claude-cursor-auto / claude-deepseek-glm / agy-only）
         ├── templates/                 # 用户级 / 项目级 config.env 与 overrides.md 模板
         ├── references/
-        │   └── delegation-best-practices.md  # 实测对照数据、真实项目用量画像、CLI 参数踩坑与五段式简报模板
+        │   └── delegation-best-practices.md  # 实测对照数据、真实项目用量画像、CLI 参数踩坑（含 Cursor 白名单示例）与五段式简报模板
         └── scripts/
-            ├── guard_subagent.py      # AGY PreToolUse hook：inherit 子代理按策略改写/拦截（deny 连 self 子代理一起拦），规范委派命令可免弹窗
+            ├── guard_subagent.py      # AGY PreToolUse hook：inherit 子代理按策略改写/拦截（deny 连 self 子代理一起拦），规范委派命令（含 --worktree / --skip-worktree-setup）免弹窗
             ├── load_config.sh         # 分层配置解析、Profile 切换、本地核心 MD 发现与模板初始化
-            └── run_delegate.sh        # 跨 Harness 委派脚本（预检、--role / --preset、多端点、多级回退、进度心跳、失败报告、--resume、--worktree 并行走道）
+            └── run_delegate.sh        # 跨 Harness 委派脚本（agy/claude/cursor 预检、--role/--preset、多端点、多级回退、心跳、失败报告、--resume、--worktree 隔离走道与 setup hook）
 ```
 
 ---
@@ -189,7 +195,7 @@ multi-agent-delegation-kit/
 ## 六、给 Agent 的自动化安装步骤（供 AGY / Claude Code 读取执行）
 
 当你（Agent）收到用户要求「按本 README 安装」时，请依次执行：
-1. **环境探测**：运行 `which agy claude agent || true` 告知用户本机已就绪的 Harness，并根据用户订阅推荐对应 Profile（`agy-cursor-zhipu` / `agy-neon-claude` / `claude-cursor-auto` / `claude-deepseek-glm` / `agy-only`）。
+1. **环境探测**：运行 `which agy claude agent || true` 告知用户本机已就绪的 Harness，并根据用户订阅推荐对应 Profile（`tri-neon-deepseek-cursor` / `agy-cursor-zhipu` / `agy-neon-claude` / `claude-cursor-auto` / `claude-deepseek-glm` / `agy-only`）。
 2. **预览安装**：运行 `bash "<kit_dir>/install.sh" --with-rules --with-hooks --profile <chosen> --dry-run`（本机没有 AGY 时去掉 `--with-hooks`）。
 3. **执行安装**：运行 `bash "<kit_dir>/install.sh" --with-rules --with-hooks --profile <chosen>`（或 `--skill-only`）。
 4. **安装验收**：

@@ -189,8 +189,8 @@ multi-agent-delegation-kit/
 
 当你（Agent）收到用户要求「按本 README 安装」时，请依次执行：
 1. **环境探测**：运行 `which agy claude agent || true` 告知用户本机已就绪的 Harness，并根据用户订阅推荐对应 Profile（`agy-cursor-zhipu` / `agy-neon-claude` / `claude-deepseek-glm` / `agy-only`）。
-2. **预览安装**：运行 `bash "<kit_dir>/install.sh" --with-rules --with-hooks --profile <chosen> --dry-run"`（本机没有 AGY 时去掉 `--with-hooks`）。
-3. **执行安装**：运行 `bash "<kit_dir>/install.sh" --with-rules --with-hooks --profile <chosen>"`（或 `--skill-only`）。
+2. **预览安装**：运行 `bash "<kit_dir>/install.sh" --with-rules --with-hooks --profile <chosen> --dry-run`（本机没有 AGY 时去掉 `--with-hooks`）。
+3. **执行安装**：运行 `bash "<kit_dir>/install.sh" --with-rules --with-hooks --profile <chosen>`（或 `--skill-only`）。
 4. **安装验收**：
    - 运行 `bash ~/.agents/skills/multi-agent-delegation/scripts/load_config.sh --show`；
    - 运行 `bash ~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh --role coder --resolve-only`（或短命令 `delegate --role coder --resolve-only`）确认角色解析正确；
@@ -203,6 +203,6 @@ multi-agent-delegation-kit/
 
 本套件本身面向命令行与支持 Skill/Hook 的 Agent（AGY / Claude Code / Cursor），可完全独立使用。
 
-如果你同时使用 **Gemini Mac Desktop App**，希望把本套件的 `run_delegate.sh` 作为本地 MCP 工具暴露给 Gemini（获得异步任务启动/轮询/取消、目录与并发白名单、Git worktree 隔离及用量日志等能力），可配合下游适配项目：
+如果你同时使用 **Gemini Mac Desktop App**，并希望直接在其中驱动 Claude Code 处理编码任务，可搭配一个独立同级的可选 MCP 服务：
 
-- **[gemini-delegate-mcp](https://github.com/FengSuSky/gemini-delegate-mcp)**：默认调用 `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh`。先按本 README 完成套件安装，再配置该 MCP 服务即可。
+- **[gemini-delegate-mcp](https://github.com/FengSuSky/gemini-delegate-mcp)**：面向 Gemini Mac Desktop App 的独立配套 MCP Server，与 `multi-agent-delegation-kit` 解耦——无需安装本套件，也不依赖 `run_delegate.sh`。它通过 `local_exec` 直接调用 Claude Code CLI，提供异步任务启动/轮询/取消、目录与并发守卫以及 Git worktree 隔离等能力；按该项目自身 README 独立安装配置即可使用。

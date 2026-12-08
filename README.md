@@ -20,9 +20,10 @@
 | **`heavy`** | `coder` 连续 2–3 轮自修不绿时的熔断升级 | 稀缺旗舰编程模型（Sonnet / GLM-5.4 / Cursor） |
 | **`architect`** | 高风险架构、跨模块权衡（只读 Plan 模式） | 最强推理旗舰（Opus / Neon），主会话先提炼高密度上下文再拍板 |
 
-### 内置 4 套开箱即用 Profile（面向国内多订阅场景）
+### 内置 5 套开箱即用 Profile（面向多订阅场景）
 - **`agy-cursor-zhipu`**（作者本机实战方案）：AGY 负责主控/侦察/轻量兜底 + Claude Code 接智谱 GLM 做主力写码 + AGY/Cursor Sonnet 攻坚 + Opus 只读拍板。
 - **`agy-neon-claude`**（极限节省 Gemini 配额）：AGY Neon 只做需求澄清、架构决策、任务拆解与独立验收；`scout`/`fast`/`coder` 全部交给 Claude Code + 三方模型（GLM / DeepSeek）执行，仅 `heavy`/`architect` 回落到 AGY Sonnet / Opus。守卫策略为 `deny`，原生 `self`/`inherit`/`flash` 子代理一律拦截，避免消耗 Gemini Hydrogen 高思考额度；profile 默认写入 `DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1` 加速冷启动。
+- **`claude-cursor-auto`**（Claude Code 主力 + Cursor `auto` 异构补位）：`scout`/`fast`/`coder` 全部走 Claude Code（按角色分档 `effort`），`heavy`（熔断攻坚 & 默认 429 兜底）与 `architect`（`--mode plan` 只读规划）走 Cursor CLI `auto` 模式并开启 `DELEGATE_CURSOR_SANDBOX=enabled`，支持 `stream-json` 进度心跳。
 - **`claude-deepseek-glm`**（纯 Claude Code + 国产多模型）：`scout`/`fast` 走 DeepSeek Anthropic 兼容端点，`coder` 走智谱 GLM / Kimi 等 Coding Plan，同一台机器按角色自动切换不同端点与环境变量。
 - **`agy-only`**（零外部依赖兜底方案）：仅需 AGY 订阅，全角色平滑运行。
 
@@ -44,7 +45,7 @@ cd multi-agent-delegation-kit
 # 1. 预览安装动作（不落盘）
 bash ./install.sh --with-rules --with-hooks --profile agy-cursor-zhipu --dry-run
 
-# 2. 按你的订阅组合一键安装（可选 profile：agy-cursor-zhipu | agy-neon-claude | claude-deepseek-glm | agy-only）
+# 2. 按你的订阅组合一键安装（可选 profile：agy-cursor-zhipu | agy-neon-claude | claude-cursor-auto | claude-deepseek-glm | agy-only）
 #    --with-hooks 安装 AGY 守卫 Hook（不用 AGY 主会话时去掉即可）
 bash ./install.sh --with-rules --with-hooks --profile agy-cursor-zhipu
 
@@ -78,7 +79,7 @@ bash ./install.sh --profile agy-neon-claude --with-prompts --with-hooks
 
 | 层级 | 路径 | 用途 |
 | :--- | :--- | :--- |
-| **用户级** | `~/.config/multi-agent-delegation/config.env` | 配置 5 角色绑定（`DELEGATE_ROLE_*=harness:model`）、按角色端点（`*_BASE_URL` / `*_API_KEY_ENV`）、禁用 Harness/预设、默认预算与超时、Claude Code 启动裁剪（`DELEGATE_NO_SKILLS` / `DELEGATE_STRICT_MCP`） |
+| **用户级** | `~/.config/multi-agent-delegation/config.env` | 配置 5 角色绑定（`DELEGATE_ROLE_*=harness:model`）、按角色端点（`*_BASE_URL` / `*_API_KEY_ENV`）、禁用 Harness/预设、默认预算与超时、Claude Code 启动裁剪（`DELEGATE_NO_SKILLS` / `DELEGATE_STRICT_MCP`）及 Cursor CLI 沙箱（`DELEGATE_CURSOR_SANDBOX=enabled|disabled`） |
 | **用户级** | `~/.config/multi-agent-delegation/overrides.md` | 自然语言个人偏好（渠道配额备注、自定义路由习惯），与 `~/.gemini/AGENTS.md` / `~/.claude/CLAUDE.md` 自动联动 |
 | **项目级** | `<repo>/.agents/delegation/config.env` | 覆盖当前项目的测试与本地 Git 安全白名单命令（如 `DELEGATE_DEFAULT_TEST_CMD=npm test,npm run,node --test,git status,git diff,git log,git add,git commit`）、预算上限或单角色模型 |
 | **项目级** | `<repo>/.agents/delegation/overrides.md` | 当前项目的验收命令、禁改目录与升级策略，与 `<repo>/AGENTS.md` / `<repo>/CLAUDE.md` 自动联动 |
@@ -154,7 +155,7 @@ multi-agent-delegation-kit/
     └── multi-agent-delegation/        # 可直接安装至 ~/.agents/skills/ 的标准 Skill 包
         ├── SKILL.md                   # 配置加载、5 角色路由表、降级链、多轮复用、5 步执行流与安全红线
         ├── hooks.json                 # AGY 守卫 Hook 模板（--with-hooks 合并进 ~/.gemini/config/hooks.json）
-        ├── profiles/                  # 内置订阅组合（agy-cursor-zhipu / agy-neon-claude / claude-deepseek-glm / agy-only）
+        ├── profiles/                  # 内置订阅组合（agy-cursor-zhipu / agy-neon-claude / claude-cursor-auto / claude-deepseek-glm / agy-only）
         ├── templates/                 # 用户级 / 项目级 config.env 与 overrides.md 模板
         ├── references/
         │   └── delegation-best-practices.md  # 实测对照数据、真实项目用量画像、CLI 参数踩坑与五段式简报模板
@@ -188,7 +189,7 @@ multi-agent-delegation-kit/
 ## 六、给 Agent 的自动化安装步骤（供 AGY / Claude Code 读取执行）
 
 当你（Agent）收到用户要求「按本 README 安装」时，请依次执行：
-1. **环境探测**：运行 `which agy claude agent || true` 告知用户本机已就绪的 Harness，并根据用户订阅推荐对应 Profile（`agy-cursor-zhipu` / `agy-neon-claude` / `claude-deepseek-glm` / `agy-only`）。
+1. **环境探测**：运行 `which agy claude agent || true` 告知用户本机已就绪的 Harness，并根据用户订阅推荐对应 Profile（`agy-cursor-zhipu` / `agy-neon-claude` / `claude-cursor-auto` / `claude-deepseek-glm` / `agy-only`）。
 2. **预览安装**：运行 `bash "<kit_dir>/install.sh" --with-rules --with-hooks --profile <chosen> --dry-run`（本机没有 AGY 时去掉 `--with-hooks`）。
 3. **执行安装**：运行 `bash "<kit_dir>/install.sh" --with-rules --with-hooks --profile <chosen>`（或 `--skill-only`）。
 4. **安装验收**：

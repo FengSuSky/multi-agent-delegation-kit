@@ -37,13 +37,14 @@ description: >-
   4. 用户级核心 MD：`~/.gemini/AGENTS.md`、`~/.claude/CLAUDE.md`
 - **切换订阅组合 Profile**：
   ```bash
-  # 查看内置组合方案（agy-cursor-zhipu / agy-neon-claude / claude-deepseek-glm / agy-only）
+  # 查看内置组合方案（agy-cursor-zhipu / agy-neon-claude / claude-cursor-auto / claude-deepseek-glm / agy-only）
   bash ~/.agents/skills/multi-agent-delegation/scripts/load_config.sh --list-profiles
   # 应用方案到用户级配置（加 --force 覆盖已有）
   bash ~/.agents/skills/multi-agent-delegation/scripts/load_config.sh --use-profile claude-deepseek-glm --force
   ```
 - **短命令 `delegate`（优先使用）**：`install.sh` 默认创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链。确认 `~/.local/bin` 在 `PATH` 后，下文所有 `bash ~/.agents/.../run_delegate.sh` 示例均可简写为 `delegate`；未安装软链时回退长命令，参数完全一致（脚本会逐级解析软链定位自身目录）。
 - **脚本自动生效**：`run_delegate.sh` 安全解析 `config.env`（不执行任意 shell 代码），自动应用角色绑定（`harness:model`）、Claude 多国产端点（`*_BASE_URL` / `*_API_KEY_ENV`）、禁用 Harness/角色自动分流与默认参数。
+- **Cursor CLI 增强支持**：`cursor` 通道默认以 `--output-format stream-json` 流式输出并接入进度心跳（解析 `tool_call` 事件，同样支持 `delegate --progress <out.json>`）；`scout` 角色自动透传 `--mode ask`（只读），`architect` 自动透传 `--mode plan`；在 `config.env` 中配置 `DELEGATE_CURSOR_SANDBOX=enabled|disabled` 可透传 `--sandbox`。
 - **按角色覆写 reasoning effort**：`config.env` 可写 `DELEGATE_ROLE_<ROLE>_EFFORT`（`SCOUT` / `FAST` / `CODER` / `HEAVY` / `ARCHITECT`，取值 `low|medium|high|xhigh|max`）为不同角色单独设置 Claude Code 的 `--effort`，例如 `DELEGATE_ROLE_SCOUT_EFFORT=low`。优先级：`--effort` > 项目级角色值 > 用户级角色值 > 项目级 `DELEGATE_DEFAULT_EFFORT` > 用户级 `DELEGATE_DEFAULT_EFFORT` > `high`；未设置的角色自动回退默认值。`--fallback` 降级时按当前尝试的目标角色重新解析（显式 `--effort` 仍最高优先），`--resolve-only` / `--show-config` 可查看实际生效值。
 - **配置写法**：`config.env` 支持行内注释，但 `#` 前必须留空白（`KEY=value  # 说明`）；`none` / `0` 表示不设对应限制（如 `DELEGATE_DEFAULT_MAX_BUDGET=none`）。
 - **AGY 守卫 Hook（用机制落实路由，而不只靠文字约定）**：`bash install.sh --with-hooks` 把 `guard_subagent.py` 装进 `~/.gemini/config/hooks.json`，对 `invoke_subagent` 与 `run_command` 生效：

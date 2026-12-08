@@ -37,20 +37,20 @@ description: >-
   4. 用户级核心 MD：`~/.gemini/AGENTS.md`、`~/.claude/CLAUDE.md`
 - **切换订阅组合 Profile**：
   ```bash
-  # 查看内置组合方案（agy-cursor-zhipu / agy-neon-claude / claude-cursor-auto / claude-deepseek-glm / agy-only）
+  # 查看内置组合方案（agy-cursor-zhipu / agy-neon-claude / claude-cursor-auto / claude-deepseek-glm / tri-neon-deepseek-cursor / agy-only）
   bash ~/.agents/skills/multi-agent-delegation/scripts/load_config.sh --list-profiles
   # 应用方案到用户级配置（加 --force 覆盖已有）
   bash ~/.agents/skills/multi-agent-delegation/scripts/load_config.sh --use-profile claude-deepseek-glm --force
   ```
 - **短命令 `delegate`（优先使用）**：`install.sh` 默认创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链。确认 `~/.local/bin` 在 `PATH` 后，下文所有 `bash ~/.agents/.../run_delegate.sh` 示例均可简写为 `delegate`；未安装软链时回退长命令，参数完全一致（脚本会逐级解析软链定位自身目录）。
 - **脚本自动生效**：`run_delegate.sh` 安全解析 `config.env`（不执行任意 shell 代码），自动应用角色绑定（`harness:model`）、Claude 多国产端点（`*_BASE_URL` / `*_API_KEY_ENV`）、禁用 Harness/角色自动分流与默认参数。
-- **Cursor CLI 增强支持**：`cursor` 通道默认以 `--output-format stream-json` 流式输出并接入进度心跳（解析 `tool_call` 事件，同样支持 `delegate --progress <out.json>`）；`scout` 角色自动透传 `--mode ask`（只读），`architect` 自动透传 `--mode plan`；在 `config.env` 中配置 `DELEGATE_CURSOR_SANDBOX=enabled|disabled` 可透传 `--sandbox`。
+- **Cursor CLI 增强支持**：`cursor` 通道默认以 `--output-format stream-json` 流式输出并接入进度心跳（解析 `tool_call` 事件，同样支持 `delegate --progress <out.json>`）；启动前 `preflight_cursor` 先检查 `agent` 二进制（缺失立即失败并允许降级，`DELEGATE_PREFLIGHT_TIMEOUT=0` 也不跳过），再检查本地回环代理，必要时用 `DELEGATE_PROXY_ENSURE_CMD` 拉起隧道后重试；`scout` 角色自动透传 `--mode ask`（只读），`architect` 自动透传 `--mode plan`；在 `config.env` 中配置 `DELEGATE_CURSOR_SANDBOX=enabled|disabled` 可透传 `--sandbox`，配置 `DELEGATE_CURSOR_AUTO_REVIEW=1` 可透传 `--auto-review`（默认关闭）。默认把 `DISPATCH_PROTOCOL` 拼接到简报头部（`--no-dispatch-protocol` / `DELEGATE_DISPATCH_PROTOCOL=0` 关闭），并用 `-- "$prompt"` 传参，`---` / `-` 开头的简报不会被当成选项；`agent` 异常退出且没有 `result` 事件时，从 `events.jsonl` 提取最后一条 error 事件或非 JSON 报错尾部写入输出，登录失效（`not logged in` / `login required` 等）按通道错误触发降级。
 - **按角色覆写 reasoning effort**：`config.env` 可写 `DELEGATE_ROLE_<ROLE>_EFFORT`（`SCOUT` / `FAST` / `CODER` / `HEAVY` / `ARCHITECT`，取值 `low|medium|high|xhigh|max`）为不同角色单独设置 Claude Code 的 `--effort`，例如 `DELEGATE_ROLE_SCOUT_EFFORT=low`。优先级：`--effort` > 项目级角色值 > 用户级角色值 > 项目级 `DELEGATE_DEFAULT_EFFORT` > 用户级 `DELEGATE_DEFAULT_EFFORT` > `high`；未设置的角色自动回退默认值。`--fallback` 降级时按当前尝试的目标角色重新解析（显式 `--effort` 仍最高优先），`--resolve-only` / `--show-config` 可查看实际生效值。
 - **配置写法**：`config.env` 支持行内注释，但 `#` 前必须留空白（`KEY=value  # 说明`）；`none` / `0` 表示不设对应限制（如 `DELEGATE_DEFAULT_MAX_BUDGET=none`）。
 - **AGY 守卫 Hook（用机制落实路由，而不只靠文字约定）**：`bash install.sh --with-hooks` 把 `guard_subagent.py` 装进 `~/.gemini/config/hooks.json`，对 `invoke_subagent` 与 `run_command` 生效：
   - `Model="inherit"`（让子代理跑在主模型上）默认被**自动改写**为 `flash`（`DELEGATE_INHERIT_SUBAGENT=rewrite`）；`allow` 关闭。Prompt 里带 `[allow-inherit]` 可放行。
   - `deny` 用来把写码任务逼到 coder 通道：`self` 子代理**不论 `Model`**（`flash` / `flash_lite` 也算）连同所有 `inherit` / `pro` 调用一律拦截，只有只读的 `research` 子代理还能跑在 `flash` / `flash_lite` 上。只按 `Model` 拦不住——实测把 `inherit` 改写成 `flash` 之后，主会话会把多文件编码任务直接写成 `Model="flash"` 派出去。
-  - `DELEGATE_AUTO_ALLOW_DELEGATE=1` 时，规范形式的 `run_delegate.sh` 与 `delegate` 短命令（含 `~/.local/bin/delegate`、省略 `--dir` 默认当前目录、`--no-skills` / `--strict-mcp` / `--session-id` / `--worktree` / `--worktree-name`）不再弹权限、不再被沙箱拦截（默认关闭，授权范围见第 5 节）。
+  - `DELEGATE_AUTO_ALLOW_DELEGATE=1` 时，规范形式的 `run_delegate.sh` 与 `delegate` 短命令（含 `~/.local/bin/delegate`、省略 `--dir` 默认当前目录、`--no-skills` / `--strict-mcp` / `--session-id` / `--worktree` / `--worktree-name` / `--skip-worktree-setup`）不再弹权限、不再被沙箱拦截（默认关闭，授权范围见第 5 节）。
 
 ---
 
@@ -83,6 +83,7 @@ description: >-
 | 异构交叉 Review | 跨模型家族互审 | 绝不让写代码的同源模型自审（例如 GLM/DeepSeek 写的 → 主会话或 Sonnet 审） |
 
 > 注：
+> - **三方协同（`tri-neon-deepseek-cursor` Profile）**：AGY Neon 主会话只做需求澄清、任务拆解与独立验收；`fast` / `coder` 绑定 Claude Code + DeepSeek（`fast` 用 `medium` effort，`coder` 默认 `high`）；`scout` / `heavy` / `architect` 绑定 Cursor `auto`（只读侦察、2–3 轮熔断攻坚、只读规划）。`DELEGATE_DEFAULT_FALLBACK=heavy,fast` 是对称回退：`cursor:auto` 耗尽时跳过同通道 `heavy`、直接回退 `claude:sonnet` 的 `fast`；`claude:sonnet` 耗尽时回退 `cursor:auto` 的 `heavy`。接力剧本：Neon 澄清拆解 → `scout` 只读定位 → `coder` 实现自测 → 2–3 轮不绿升级 `heavy` → Neon 独立验收，高风险取舍交给 `architect`。
 > - **极限省 Gemini 方案（`agy-neon-claude` Profile）**：`scout` / `fast` / `coder` 全部绑定 Claude Code + 三方模型，只有 `heavy` / `architect` 回落 AGY。重度只读调研走 `delegate --role scout`（Claude Code + 三方模型，零 Gemini 消耗），极轻快查仅用 `invoke_subagent(TypeName="research", Model="flash_lite")`，禁 `flash`；用户配置 `DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1` 可默认压缩启动开销，无需在命令行重复传参。
 > - **`/swarm` 边界**：日常路由仍走 `scout` / `coder`（原生 swarm 开销大）；在 Antigravity 中遇到**大型跨模块改造**（多模块并行、长周期）时，主动建议用户改用 `/swarm` 编排。
 > - 细小单点改动由主会话直接完成，避免委派固定开销。
@@ -140,7 +141,7 @@ description: >-
 
 ### 步骤 1：准备隔离工作区
 - **单任务（默认）**：省略 `--dir`（默认当前目录）改当前工作区，验收时用 `git diff` 检查改动。
-- **多条互不碰文件的写走道（默认并发）**：每条走道派一个后台 coder，各自加 `--worktree` 在独立 git worktree 中执行——脚本校验 `--dir` 是 git 仓库后，从 `HEAD` 建立分离检出，路径固定为 `${TMPDIR:-/tmp}/delegate-worktrees/<repo_basename>/<name>`（可用 `--worktree-name <name>` 固定走道名，省略则自动生成），stderr 打 `[DELEGATE] worktree: <path>`，输出 JSON 附 `worktree_path`：
+- **多条互不碰文件的写走道（默认并发）**：每条走道派一个后台 coder，各自加 `--worktree` 在独立 git worktree 中执行——脚本校验 `--dir` 是 git 仓库后，从 `HEAD` 建立分离检出，路径固定为 `${TMPDIR:-/tmp}/delegate-worktrees/<repo_basename>/<name>`（可用 `--worktree-name <name>` 固定走道名，省略则自动生成），stderr 打 `[DELEGATE] worktree: <path>`，输出 JSON 附 `worktree_path`。创建后（未跳过时）会在新 checkout 内执行项目初始化钩子：优先 `${repo_root}/.agents/delegation/worktree-setup.sh`，否则读取 `${repo_root}/.cursor/worktrees.json` 的 `setup-worktree-unix` / `setup-worktree`（前者优先；值可为字符串或字符串列表）；钩子以 worktree 为 cwd，并注入 `ROOT_WORKTREE_PATH`、`DELEGATE_REPO_ROOT`、`DELEGATE_WORKTREE_PATH`。初始化失败会立即退出码 1、不启动 agent 且保留 worktree；`--skip-worktree-setup` 或 `DELEGATE_SKIP_WORKTREE_SETUP=1` 可跳过：
   ```bash
   delegate --role coder --brief .runtime/lane-a-brief.md --out .runtime/lane-a.json --worktree --worktree-name lane-a &
   delegate --role coder --brief .runtime/lane-b-brief.md --out .runtime/lane-b.json --worktree --worktree-name lane-b &
@@ -173,7 +174,7 @@ owned files: 只允许修改: <文件列表>。no-touch list: <并行其他走�
 5-10 行以内结构化汇报: 改动点 + 根因 + 关键指标 + 验收命令末行/摘要 + 报告路径。最多自修 2-3 轮，若测试仍失败则立即停止并汇报卡点。
 ```
 
-> 若目标角色绑定的是 `cursor`（受 allowlist 限制无法跑 shell），在“验收”段明确写：**“不要尝试运行命令，改完代码即交卷，验收由主会话另派 `coder` 执行。”**
+> 若目标角色绑定的是 `cursor`（受 allowlist 限制无法跑 shell），在“验收”段明确写：**“不要尝试运行命令，改完代码即交卷，验收由主会话另派 `coder` 执行。”** 脚本会把 `DISPATCH_PROTOCOL` 拼接到 Cursor 简报头部，所以简报只写任务本身即可；`~/.cursor/cli-config.json` 的安全 allow/deny 白名单示例与避坑说明见 [delegation-best-practices.md 的 `Cursor Agent CLI (agent)` 小节](./references/delegation-best-practices.md#cursor-agent-cli-agent)。
 > 所有简报遵循**交付物优先（Deliverable-First）**：只要求确定性产物，不派发开放式闲聊任务。
 > **验收段写实与不代读源码**：写简报前不要为了写清上下文而逐个 `read_file` 参考文件；`coder` 自己能读源码，真需定位时只派一次 `scout` 返回 ≤30 行文件:行号地图即可。验收命令用项目配置的测试命令（项目级 `DELEGATE_DEFAULT_TEST_CMD`，多个前缀用逗号分隔）。首次在无 `.agents/delegation/config.env` 的非 Python 项目委派前，先检查并补齐项目级 `DELEGATE_DEFAULT_TEST_CMD`（例如 Node.js 推荐：`npm test,npm run,node --test,git status,git diff,git log,git add,git commit`，按需可追加 `,git push`），避免 `coder` 遇 `permission_denials` 或因传 `--test-cmd` 触发审批弹窗。单测全绿是弱信号——涉及交互行为的改动，把项目自带的 eval / 冒烟也写进验收，否则回归要等用户手测才暴露。
 
@@ -185,7 +186,7 @@ delegate --role coder --brief .runtime/fix-auth-brief.md --out .runtime/fix-auth
 # 并行走道加 --worktree（可 --worktree-name <name>）；仅跨目录时才显式加 --dir <path>
 ```
 
-> `--dir` 默认 `.`（当前目录）；`--worktree` 让该次执行在脚本自动创建的独立 git worktree 中进行（见步骤 1）。`--no-skills` / `--strict-mcp` 建议写进 `config.env`（`DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1`），不必每次挂命令行；`--effort` 也可按角色写进 `config.env`（`DELEGATE_ROLE_<ROLE>_EFFORT`），未设置时回退 `DELEGATE_DEFAULT_EFFORT`。可加 `--resolve-only` 预览该角色在当前项目下解析出的 `harness / model / endpoint / fallback / effort`，确认无误再执行。
+> `--dir` 默认 `.`（当前目录）；`--worktree` 让该次执行在脚本自动创建的独立 git worktree 中进行（见步骤 1；创建后默认执行项目 setup 钩子，`--skip-worktree-setup` / `DELEGATE_SKIP_WORKTREE_SETUP=1` 跳过）。`--no-skills` / `--strict-mcp` 建议写进 `config.env`（`DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1`），不必每次挂命令行；`--effort` 也可按角色写进 `config.env`（`DELEGATE_ROLE_<ROLE>_EFFORT`），未设置时回退 `DELEGATE_DEFAULT_EFFORT`。可加 `--resolve-only` 预览该角色在当前项目下解析出的 `harness / model / endpoint / fallback / effort`，确认无误再执行。
 >
 > **落盘位置**：简报与 `--out` 优先放当前项目目录内（如 `.runtime/` 等已忽略目录，或相对路径）；仅在非项目目录 / 需避免污染工作区时才放 `<artifactDirectoryPath>/scratch/`（守卫自动放行）或 `DELEGATE_SCRATCH_DIR`。省略 `--dir` 时 cwd 必须在工作区内；显式 `--dir` 必须在工作区或 `DELEGATE_SCRATCH_DIR` 内。
 >
@@ -212,6 +213,6 @@ delegate --role coder --brief .runtime/fix-auth-brief.md --out .runtime/fix-auth
 - **严禁**子代理修改测试文件以掩盖代码问题（除非任务本身是编写/更新测试）。
 - **严禁**多个写任务共享同一个工作目录。
 - **Git 操作红线**：在 `DELEGATE_DEFAULT_TEST_CMD` 配置 Git 白名单时，**无用户明确指令严禁 `git push`**；**严禁** `--force`、`--force-with-lease` 滥用、`git reset --hard`、`git clean -fd` 等破坏性参数；**严禁** `git add -A` / `git add .`（必须按白名单路径精准暂存）。
-- **`DELEGATE_AUTO_ALLOW_DELEGATE=1` 是一项长期授权**，只在你信任当前主会话时开启：它让规范形式的 `run_delegate.sh` 命令与 `delegate` 短命令免权限确认并绕过 AGY 沙箱，而被委派的 Claude Code 可以在工作目录（`--dir`，默认当前目录）内改文件、执行**配置里**的测试/Git 白名单命令（`Bash(<test-cmd>:*)`）。守卫 Hook 只放行同时满足以下条件的命令，其余一律回到 AGY 默认权限流程：入口为规范形式的 `bash run_delegate.sh` 或 `delegate` / `~/.local/bin/delegate`；角色/预设在已知列表内；只带已知选项（含 `--no-skills` / `--strict-mcp` / `--session-id` / `--worktree` / `--worktree-name`），不带自定义 `--test-cmd`；`--worktree-name` 必须与 `--worktree` 同用且为单段安全名（拒绝 `../x`、`a/b`、`.`、`..` 及非法字符）；省略 `--dir` 时 cwd 必须在工作区内，显式 `--dir` 在工作区或 `DELEGATE_SCRATCH_DIR` 内；`--brief` / `--out` / `--progress` 在工作区、`DELEGATE_SCRATCH_DIR` 或 `<artifactDirectoryPath>/scratch/` 内；不含 shell 元字符，也没有重复选项。
+- **`DELEGATE_AUTO_ALLOW_DELEGATE=1` 是一项长期授权**，只在你信任当前主会话时开启：它让规范形式的 `run_delegate.sh` 命令与 `delegate` 短命令免权限确认并绕过 AGY 沙箱，而被委派的 Claude Code 可以在工作目录（`--dir`，默认当前目录）内改文件、执行**配置里**的测试/Git 白名单命令（`Bash(<test-cmd>:*)`）。守卫 Hook 只放行同时满足以下条件的命令，其余一律回到 AGY 默认权限流程：入口为规范形式的 `bash run_delegate.sh` 或 `delegate` / `~/.local/bin/delegate`；角色/预设在已知列表内；只带已知选项（含 `--no-skills` / `--strict-mcp` / `--session-id` / `--worktree` / `--worktree-name` / `--skip-worktree-setup`），不带自定义 `--test-cmd`；`--worktree-name` 必须与 `--worktree` 同用且为单段安全名（拒绝 `../x`、`a/b`、`.`、`..` 及非法字符）；省略 `--dir` 时 cwd 必须在工作区内，显式 `--dir` 在工作区或 `DELEGATE_SCRATCH_DIR` 内；`--brief` / `--out` / `--progress` 在工作区、`DELEGATE_SCRATCH_DIR` 或 `<artifactDirectoryPath>/scratch/` 内；不含 shell 元字符，也没有重复选项。
 - **守卫 Hook 出错时只会「不干预」**：任何异常都回答 `ask`（回到 AGY 默认权限流程），绝不因为崩溃而放行或拦截。
 - **合规边界**：CLI 委派仅限单用户在人工发起的当前工作流中按需调用，**严禁** 24/7 无人值守挂机循环或接入违规第三方代理。

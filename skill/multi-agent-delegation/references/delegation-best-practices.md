@@ -21,6 +21,7 @@
 ### 委派入口：`delegate` 短命令与 `agy-neon-claude` Profile
 - **短命令 `delegate`**：`install.sh` 默认创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链；脚本用 `BASH_SOURCE` 逐级 `readlink` 解析真实路径（否则 `dirname` 会停在 `~/.local/bin`）。日常最简形态为 `delegate --role coder --brief <brief.md> --out <out.json>`（参数名固定为 `--brief` / `--out`，不要自造 `--brief-file` / `--prompt-file`；`--dir` 默认 `.`）；简报与输出优先放当前项目内（如 `.runtime/` 等忽略目录，或相对路径）。未安装软链时回退 `bash ~/.agents/.../run_delegate.sh`；守卫 Hook 同时放行 `delegate`、`~/.local/bin/delegate` 与 `bash <run_delegate.sh>` 三种写法。
 - **`agy-neon-claude` Profile**：`scout` / `fast` / `coder` 全部绑定 `claude:sonnet`（Claude Code + GLM / DeepSeek 三方模型），只有 `heavy` / `architect` 回落 AGY；守卫策略 `deny`，原生 `self` / `inherit` / `flash` 一律拦截。重度只读调研走 `delegate --role scout`（零 Gemini 消耗），极轻快查才用 `flash_lite`，禁 `flash`；用户配置 `DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1` 可默认压缩启动开销，无需每次挂命令行。
+- **`tri-neon-deepseek-cursor` Profile（三方协同）**：AGY Neon 主会话只做澄清、拆解与独立验收；`fast` / `coder` 绑定 `claude:sonnet`（DeepSeek 等 Anthropic 兼容端点，`fast` effort 为 `medium`，`coder` 默认 `high`）；`scout` / `heavy` / `architect` 绑定 `cursor:auto`。默认 `DELEGATE_DEFAULT_FALLBACK=heavy,fast` 构成对称降级：`cursor:auto` 的 `scout` 遇 429 时跳过同 `harness:model` 的 `heavy`，直接回退 `claude:sonnet` 的 `fast`；`coder` 的 `claude:sonnet` 遇 429 时回退 `cursor:auto` 的 `heavy`。守卫策略 `deny`，原生子代理一律拦截。
 
 ### 并行走道：`--worktree` / `--worktree-name`
 - `delegate --role coder --worktree`（可加 `--worktree-name <name>` 固定走道名）让该次执行在独立 git worktree 中进行：脚本先校验 `--dir` 是 git 仓库（否则立即报错退出），从 `HEAD` 建立**分离检出**，路径固定为 `${TMPDIR:-/tmp}/delegate-worktrees/<repo_basename>/<name>`（省略 `<name>` 时自动生成），stderr 打一行 `[DELEGATE] worktree: <path>`，并在输出 JSON 中附 `worktree_path` 字段（失败报告同样携带）。
@@ -32,6 +33,18 @@
   ```
 - 守卫 Hook 的免弹窗白名单（`DELEGATE_AUTO_ALLOW_DELEGATE=1`）已收录 `--worktree` / `--worktree-name`：名称须为单段安全名（与脚本一致，拒绝 `../x`、`a/b`、`.`、`..` 及非法字符），且 `--worktree-name` 必须与 `--worktree` 同用，否则回退 AGY 默认权限确认。
 - 另一个已知边界：`agy` Harness 要求 cwd 在 `$HOME` 内，`TMPDIR` 在 `$HOME` 外时 `--worktree` + `agy` 组合会被拒绝——并行走道面向 `coder`（Claude Code）等通道。
+- **Worktree setup hook**：`--worktree` 创建 checkout 后默认执行项目初始化，优先级为：
+  1. `<repo_root>/.agents/delegation/worktree-setup.sh`（存在即执行，不再读取 JSON）；
+  2. 否则读取 `<repo_root>/.cursor/worktrees.json` 的 `setup-worktree-unix`，未提供时取 `setup-worktree`。
+  值可以是字符串或字符串列表（列表按顺序逐条 `bash -c`）；两者共存时 `setup-worktree-unix` 优先。钩子以 worktree 为 cwd，并注入 `ROOT_WORKTREE_PATH`（主仓库）、`DELEGATE_REPO_ROOT`（主仓库）、`DELEGATE_WORKTREE_PATH`（新 checkout）。任一步失败立即退出码 1、不启动 agent、保留 worktree 供排查。`--skip-worktree-setup` 或 `DELEGATE_SKIP_WORKTREE_SETUP=1` 跳过初始化。示例：
+  ```json
+  {
+    "setup-worktree-unix": [
+      "npm ci",
+      "python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt"
+    ]
+  }
+  ```
 
 ### Claude Code (`claude`)
 - **推荐非交互命令**（安全自验）：
@@ -61,8 +74,40 @@
 - **权限规则是 `command(<前缀>)`**：每次点「始终允许」存下的是整条命令，简报路径一变就要重新确认；用前缀规则或守卫 Hook（见第 6 节）才能一次解决。
 
 ### Cursor Agent CLI (`agent`)
-- `-p --trust` 且不加 `--force` 时受 `~/.cursor/cli-config.json` allowlist 限制无法跑测试，由主会话验收（进阶可测 `--auto-review` + `--sandbox enabled`）。
+- `-p --trust` 且不加 `--force` 时受 `~/.cursor/cli-config.json` allowlist 限制无法跑测试，由主会话验收。
+- **自动审查开关**：`config.env` 写 `DELEGATE_CURSOR_AUTO_REVIEW=1` 时脚本向 `agent` 透传 `--auto-review`（默认 `0` 不传）；可与 `DELEGATE_CURSOR_SANDBOX=enabled` 的 `--sandbox` 组合，是否真正跑测试仍受 allowlist 约束。
 - 单次存在 ~10–60k 固定系统上下文开销；支持 `--mode plan`、`--mode ask`、`-w/--worktree`、`--resume <session_id>`。
+- **启动前预检（`preflight_cursor`）**：无论 `DELEGATE_PREFLIGHT_TIMEOUT` 是否为 `0`，都先检查 `PATH` 里有没有 `agent`，缺失时立即以 `agent CLI not found in PATH` 失败并允许降级；随后检查继承的本地回环代理端口，不通时先执行 `DELEGATE_PROXY_ENSURE_CMD` 拉起隧道（等不到就带原因失败），避免 `agent` 对着死端口空转。
+- **注入非交互派发协议**：默认把与 Claude Code 相同的 `DISPATCH_PROTOCOL`（不提澄清问题、取最安全假设、末行 `STATUS: done|partial|blocked`）拼在简报头部；`--no-dispatch-protocol` 或 `DELEGATE_DISPATCH_PROTOCOL=0` 关闭。简报通过 `-- "$prompt"` 传入，`---` / `-` 开头的简报不会被当成 CLI 选项。
+- **异常退出可读错误**：`--output-format stream-json` 没有 `result` 事件时，脚本按「最后一条 `type=result` → 最后一条 `type=error` 或 `is_error:true` → 最后 10 行非 JSON 文本」的优先级写入输出文件，因此登录失效、API 5xx 等仍会出现在失败报告里。
+- **登录失效自动降级**：`result_problem` 把 `not logged in` / `login required` / `please log in` / `sign in required` / `must be logged in` 视为通道错误触发 fallback；`rc != 0` 且 stderr 没有细节时，回退读取 raw 输出里的报错行。
+- **`~/.cursor/cli-config.json` 安全白名单示例**（与 `DELEGATE_DEFAULT_TEST_CMD` 的测试 + 本地 Git 前缀对齐，按项目实际测试命令增删）：
+  ```json
+  {
+    "permissions": {
+      "allow": [
+        "Shell(npm test)",
+        "Shell(npm run)",
+        "Shell(node --test)",
+        "Shell(git status)",
+        "Shell(git diff)",
+        "Shell(git log)",
+        "Shell(git add)",
+        "Shell(git commit)"
+      ],
+      "deny": [
+        "Shell(git push)",
+        "Shell(git reset --hard)",
+        "Shell(git clean)",
+        "Shell(git add -A)",
+        "Shell(git add .)",
+        "Shell(--force)",
+        "Shell(rm -rf)"
+      ]
+    }
+  }
+  ```
+  > **避坑**：项目级 `.cursor/cli.json` 里若写了空的 `permissions`（如 `"permissions": {}`），会覆盖全局 `~/.cursor/cli-config.json`，让上面的 allow/deny 全部失效；要么不建项目级文件，要么把同一份规则完整写进去。`run_delegate.sh` **不会**自动创建或修改任何 `.cursor` 配置；也**严禁**为了绕过 allowlist 加 `--force` / `--yolo`。
 
 ---
 

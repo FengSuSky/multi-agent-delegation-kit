@@ -391,6 +391,18 @@ class DelegationCommandTest(HookTestCase):
         command = self.delegate_command("--worktree", "--worktree-name", "lane-a")
         self.assertEqual(self.run_command(command), AUTO_ALLOW)
 
+    def test_auto_allows_a_worktree_with_skip_worktree_setup(self):
+        self.configure("DELEGATE_AUTO_ALLOW_DELEGATE=1")
+        command = self.delegate_command("--worktree", "--skip-worktree-setup")
+        self.assertEqual(self.run_command(command), AUTO_ALLOW)
+
+    def test_refuses_a_repeated_skip_worktree_setup(self):
+        self.configure("DELEGATE_AUTO_ALLOW_DELEGATE=1")
+        command = self.delegation_command(
+            "--worktree", "--skip-worktree-setup", "--skip-worktree-setup",
+        )
+        self.assertEqual(self.run_command(command), ASK)
+
     def test_accepts_safe_worktree_names(self):
         self.configure("DELEGATE_AUTO_ALLOW_DELEGATE=1")
         for name in ("lane-a", "lane_a", "lane.a", "lane-20261207-1"):

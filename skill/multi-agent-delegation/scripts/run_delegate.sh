@@ -26,9 +26,13 @@ Options:
                          run in another directory)
   --worktree             Run the delegated agent in a fresh detached git worktree of --dir, created
                          from HEAD under ${TMPDIR:-/tmp}/delegate-worktrees/<repo_basename>/<name>.
+                         After creation the project setup hook (.agents/delegation/worktree-setup.sh,
+                         else .cursor/worktrees.json) runs in that checkout.
                          The worktree is never auto-deleted while it holds uncommitted changes or
                          new commits; clean it up by hand with `git worktree remove <path>`
   --worktree-name <name> Name of the --worktree lane (default: an auto-generated one)
+  --skip-worktree-setup  Do not run the project worktree setup hook after --worktree creates the
+                         checkout; DELEGATE_SKIP_WORKTREE_SETUP=1 does the same
   --test-cmd <cmd>       Test command prefixes Claude Code may run, comma-separated (default: from config or python3)
   --effort <level>       Claude Code reasoning effort: low|medium|high|xhigh|max (default:
                          DELEGATE_ROLE_<ROLE>_EFFORT, else DELEGATE_DEFAULT_EFFORT or high)
@@ -40,9 +44,9 @@ Options:
                          that timed out can be continued with --resume <uuid> (ignored with --resume)
   --fallback <targets>   Channels to try next on error/quota/disabled, comma-separated in order
                          (default: from config or fast; 'none' to disable)
-  --no-dispatch-protocol  Do not append the non-interactive dispatch protocol to Claude Code (no
-                         clarifying questions, safest assumption, final line STATUS: done|partial|
-                         blocked); DELEGATE_DISPATCH_PROTOCOL=0 in the environment does the same
+  --no-dispatch-protocol  Do not inject the non-interactive dispatch protocol into Claude Code or
+                         Cursor (no clarifying questions, safest assumption, final line STATUS:
+                         done|partial|blocked); DELEGATE_DISPATCH_PROTOCOL=0 does the same
   --no-skills            Claude Code loads no skills or commands (--disable-slash-commands);
                          DELEGATE_NO_SKILLS=1 in config.env does the same
   --strict-mcp           Claude Code connects only the MCP servers of --mcp-config (--strict-mcp-config);
@@ -95,6 +99,7 @@ PROGRESS_OUT=""
 WORKTREE="0"
 WORKTREE_NAME=""
 WORKTREE_NAME_SET="0"
+CLI_SKIP_WORKTREE_SETUP="0"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -103,6 +108,7 @@ while [[ $# -gt 0 ]]; do
     --dir) WORKDIR="$2"; shift 2 ;;
     --worktree) WORKTREE="1"; shift 1 ;;
     --worktree-name) WORKTREE_NAME="$2"; WORKTREE_NAME_SET="1"; shift 2 ;;
+    --skip-worktree-setup) CLI_SKIP_WORKTREE_SETUP="1"; shift 1 ;;
     --brief) BRIEF_FILE="$2"; shift 2 ;;
     --out) OUT_FILE="$2"; shift 2 ;;
     --test-cmd) CLI_TEST_CMD="$2"; shift 2 ;;
@@ -298,6 +304,15 @@ fi
 STRICT_MCP=0
 if [[ "$CLI_STRICT_MCP" == "1" ]] || bool_enabled "${DELEGATE_STRICT_MCP:-0}"; then
   STRICT_MCP=1
+fi
+CURSOR_AUTO_REVIEW=0
+if bool_enabled "${DELEGATE_CURSOR_AUTO_REVIEW:-0}"; then
+  CURSOR_AUTO_REVIEW=1
+fi
+# A flag on the command line wins; the config switch covers every run.
+SKIP_WORKTREE_SETUP=0
+if [[ "$CLI_SKIP_WORKTREE_SETUP" == "1" ]] || bool_enabled "${DELEGATE_SKIP_WORKTREE_SETUP:-0}"; then
+  SKIP_WORKTREE_SETUP=1
 fi
 
 CURSOR_SANDBOX="${DELEGATE_CURSOR_SANDBOX:-}"
@@ -523,6 +538,95 @@ PY
   exit 0
 fi
 
+# Runs the project's own initialization inside a fresh --worktree checkout. Lookup order is
+# .agents/delegation/worktree-setup.sh first, then Cursor's .cursor/worktrees.json. A failure is
+# fatal on purpose: starting the agent on an unprepared tree wastes the run, and the worktree is
+# kept (never deleted) so the broken setup can be inspected.
+run_worktree_setup() { # <repo root> <worktree path> -> 0 on success, 1 on a setup failure
+  local repo_root="$1"
+  local worktree_path="$2"
+  local setup_script="${repo_root}/.agents/delegation/worktree-setup.sh"
+  local cursor_json="${repo_root}/.cursor/worktrees.json"
+
+  if [[ -f "$setup_script" ]]; then
+    echo "[DELEGATE] worktree setup: ${setup_script}" >&2
+    if ! (
+      cd "$worktree_path"
+      export ROOT_WORKTREE_PATH="$repo_root"
+      export DELEGATE_REPO_ROOT="$repo_root"
+      export DELEGATE_WORKTREE_PATH="$worktree_path"
+      bash "$setup_script"
+    ); then
+      echo "Error: worktree setup hook failed: ${setup_script}" >&2
+      return 1
+    fi
+    return 0
+  fi
+
+  [[ -f "$cursor_json" ]] || return 0
+  echo "[DELEGATE] worktree setup: ${cursor_json}" >&2
+  local setup_commands
+  setup_commands="$(python3 -I - "$cursor_json" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+try:
+    with open(path, encoding="utf-8") as handle:
+        data = json.load(handle)
+except (OSError, ValueError) as exc:
+    print("Error: cannot parse %s: %s" % (path, exc), file=sys.stderr)
+    sys.exit(1)
+if not isinstance(data, dict):
+    print("Error: %s must hold a JSON object." % path, file=sys.stderr)
+    sys.exit(1)
+
+
+def commands_for(value):
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return [item for item in value if item.strip()]
+    return None
+
+
+selected = []
+for key in ("setup-worktree-unix", "setup-worktree"):
+    if key not in data:
+        continue
+    parsed = commands_for(data[key])
+    if parsed is None:
+        print(
+            "Error: %s in %s must be a string or a list of strings." % (key, path),
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    if parsed:
+        selected = parsed
+        break
+
+for command in selected:
+    print(command)
+PY
+)" || return 1
+
+  local setup_command
+  while IFS= read -r setup_command; do
+    [[ -n "$setup_command" ]] || continue
+    if ! (
+      cd "$worktree_path"
+      export ROOT_WORKTREE_PATH="$repo_root"
+      export DELEGATE_REPO_ROOT="$repo_root"
+      export DELEGATE_WORKTREE_PATH="$worktree_path"
+      bash -c "$setup_command"
+    ); then
+      echo "Error: worktree setup command failed: ${setup_command}" >&2
+      return 1
+    fi
+  done <<< "$setup_commands"
+  return 0
+}
+
 # A parallel lane gets its own throwaway checkout so two agents never edit the same tree. The
 # worktree is created detached from HEAD and deliberately never deleted by this script: removing
 # one that still holds uncommitted changes or new commits would lose the agent's work.
@@ -551,6 +655,12 @@ if [[ "$WORKTREE" == "1" ]]; then
   fi
   EXEC_DIR="$WORKTREE_PATH"
   echo "[DELEGATE] worktree: ${WORKTREE_PATH}" >&2
+  if [[ "$SKIP_WORKTREE_SETUP" != "1" ]]; then
+    if ! run_worktree_setup "$repo_root" "$WORKTREE_PATH"; then
+      echo "Error: worktree setup failed; the agent was not started and ${WORKTREE_PATH} was kept for inspection." >&2
+      exit 1
+    fi
+  fi
 fi
 
 # ---- Preflight: fail fast on a broken network path instead of letting a CLI retry for minutes ----
@@ -655,6 +765,17 @@ preflight_agy() { # -> 0 to start agy, otherwise 1 with PREFLIGHT_REASON set
   ensure_loopback_proxy
 }
 
+preflight_cursor() { # -> 0 to start agent, otherwise 1 with PREFLIGHT_REASON set
+  PREFLIGHT_REASON=""
+  # A missing binary is fatal whatever the timeout: there is nothing to wait for.
+  if ! command -v agent >/dev/null 2>&1; then
+    PREFLIGHT_REASON="agent CLI not found in PATH"
+    return 1
+  fi
+  [[ "$PREFLIGHT_TIMEOUT" == "0" ]] && return 0
+  ensure_loopback_proxy
+}
+
 preflight_claude() { # <endpoint url> -> 0 to launch Claude Code, otherwise 1 with PREFLIGHT_REASON set
   local url="$1"
   local rc=0
@@ -709,24 +830,36 @@ check_agy_dir() {
 
 BRIEF_CONTENT="$(cat "$ABS_BRIEF")"
 
-extract_result() { # <events path> -> the last result event of a Claude Code stream, as one line of JSON
+extract_result() { # <events path> -> last result event, else last error event, else the non-JSON tail
   python3 -I - "$1" <<'PY'
 import json, sys
 
 result = None
+last_error = None
+non_json = []
 try:
     with open(sys.argv[1], encoding="utf-8", errors="ignore") as handle:
         for line in handle:
             try:
                 event = json.loads(line)
             except ValueError:
+                if line.strip():
+                    non_json.append(line.rstrip("\n"))
                 continue
-            if isinstance(event, dict) and event.get("type") == "result":
+            if not isinstance(event, dict):
+                continue
+            if event.get("type") == "result":
                 result = event
+            if event.get("type") == "error" or event.get("is_error") is True:
+                last_error = event
 except OSError:
     pass
 if result is not None:
     json.dump(result, sys.stdout, ensure_ascii=False)
+elif last_error is not None:
+    json.dump(last_error, sys.stdout, ensure_ascii=False)
+elif non_json:
+    sys.stdout.write("\n".join(non_json[-10:]))
 PY
 }
 
@@ -898,15 +1031,25 @@ ${prompt}"
       return "$rc"
       ;;
     cursor)
+      if ! preflight_cursor; then
+        echo "[PREFLIGHT] ${PREFLIGHT_REASON}; not starting cursor." >&2
+        return 1
+      fi
       local args=(-p --trust --model "$model" --output-format stream-json)
       [[ "$mode" == "plan" ]] && args+=(--mode plan)
       [[ "$mode" == "ask" ]] && args+=(--mode ask)
       [[ -n "$CURSOR_SANDBOX" ]] && args+=(--sandbox "$CURSOR_SANDBOX")
+      [[ "$CURSOR_AUTO_REVIEW" == "1" ]] && args+=(--auto-review)
       [[ -n "$resume_id" ]] && args+=(--resume "$resume_id")
+      local prompt="$BRIEF_CONTENT"
+      if [[ "$DISPATCH_PROTOCOL" == "1" ]]; then
+        prompt="${DISPATCH_PROMPT}"$'\n\n'"${prompt}"
+      fi
       local events_path="${out_path}.events.jsonl"
       rm -f "$events_path"
+      # `--` keeps a brief that starts with `-` or `---` from being parsed as an option.
       run_with_progress "${name} (cursor:${model})" "$events_path" /dev/null "$events_path" "$err_log" "${out_path}.pid" \
-        /usr/bin/time -p agent "${args[@]}" "$BRIEF_CONTENT"
+        /usr/bin/time -p agent "${args[@]}" -- "$prompt"
       local rc=$?
       extract_result "$events_path" > "$out_path"
       return "$rc"
@@ -940,6 +1083,7 @@ channel_err_pat = re.compile(
     r"(quota|rate.?limit|usage.?limit|insufficient|balance|credit|billing|exhausted|\b429\b|\b402\b|"
     r"已达到.*上限|限额|余额不足|配额|"
     r"unauthorized|invalid.?api.?key|authentication|\b401\b|\b403\b|"
+    r"not logged in|login required|please log ?in|sign in required|must be logged in|"
     r"overloaded|service.?unavailable|bad.?gateway|gateway.?timeout|\b502\b|\b503\b|\b504\b|\b529\b|"
     r"invalid model|model is not recognized|model.*not (?:found|available|supported)|unknown model|"
     r"API Error:|connection refused|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|network error|timed out|fetch failed)",
@@ -991,7 +1135,9 @@ else:
 err_text = time_pat.sub("", read(err_path))
 
 if not problem and int(rc) != 0:
-    problem = "exit code {}: {}".format(rc, squeeze(detail) or squeeze(error_line(err_text)))
+    problem = "exit code {}: {}".format(
+        rc, squeeze(detail) or squeeze(error_line(err_text)) or squeeze(error_line(raw))
+    )
 if not problem and data is None:
     if not raw:
         problem = "empty output"

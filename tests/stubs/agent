@@ -24,6 +24,14 @@ case "${STUB_AGENT_MODE:-ok}" in
   error_json)
     printf '%s\n' '{"type":"result","subtype":"error","is_error":true,"result":"API Error: Connection refused"}'
     ;;
+  stdout_error)
+    printf '%s\n' 'Error: Not logged in. Please log in to continue.'
+    exit 1
+    ;;
+  error_event)
+    printf '%s\n' '{"type":"error","error":"API Error: 503 service unavailable"}'
+    exit 1
+    ;;
   *)
     echo "stub agent: unknown STUB_AGENT_MODE=${STUB_AGENT_MODE}" >&2
     exit 99

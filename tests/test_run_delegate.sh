@@ -737,6 +737,115 @@ assert_contains "the tracked edit survives" "dirty" "$(cat "${WT_DIRTY}/brief.md
 assert_eq "worktree_path is still in the output JSON" "$WT_DIRTY" "$(json_field worktree_path "$OUT")"
 cp "${KIT_DIR}/tests/stubs/claude" "${FAKE_HOME}/bin/claude"
 
+echo "worktree setup hooks"
+
+it "runs the project worktree setup hook inside the new worktree with its environment"
+LANE_SETUP="lane-setup-$RANDOM"
+WT_SETUP="${WT_BASE}/${LANE_SETUP}"
+SETUP_LOG="${LOGS}/worktree-setup.log"
+mkdir -p "${WORK}/.agents/delegation"
+cat > "${WORK}/.agents/delegation/worktree-setup.sh" <<SH
+#!/usr/bin/env bash
+{
+  printf 'pwd=%s\n' "\$PWD"
+  printf 'root=%s\n' "\${ROOT_WORKTREE_PATH:-}"
+  printf 'repo=%s\n' "\${DELEGATE_REPO_ROOT:-}"
+  printf 'wt=%s\n' "\${DELEGATE_WORKTREE_PATH:-}"
+} > "${SETUP_LOG}"
+SH
+run_delegate --role coder --fallback none --worktree --worktree-name "$LANE_SETUP"
+assert_eq "exit status" "0" "$RUN_RC"
+assert_contains "the hook runs in the new worktree" "pwd=${WT_SETUP}" "$(cat "$SETUP_LOG" 2>/dev/null)"
+assert_contains "ROOT_WORKTREE_PATH names the main checkout" "root=${WORK}" "$(cat "$SETUP_LOG" 2>/dev/null)"
+assert_contains "DELEGATE_REPO_ROOT names the main checkout" "repo=${WORK}" "$(cat "$SETUP_LOG" 2>/dev/null)"
+assert_contains "DELEGATE_WORKTREE_PATH names the lane" "wt=${WT_SETUP}" "$(cat "$SETUP_LOG" 2>/dev/null)"
+assert_contains "the hook is announced" "[DELEGATE] worktree setup: ${WORK}/.agents/delegation/worktree-setup.sh" "$(run_log)"
+rm -rf "${WORK}/.agents"
+git -C "$WORK" worktree remove --force "$WT_SETUP" >/dev/null 2>&1 || true
+
+it "runs .cursor/worktrees.json setup-worktree when no worktree-setup.sh exists"
+LANE_CURSOR="lane-cursor-$RANDOM"
+WT_CURSOR="${WT_BASE}/${LANE_CURSOR}"
+mkdir -p "${WORK}/.cursor"
+cat > "${WORK}/.cursor/worktrees.json" <<'JSON'
+{"setup-worktree": "echo single > setup-single.txt"}
+JSON
+run_delegate --role coder --fallback none --worktree --worktree-name "$LANE_CURSOR"
+assert_eq "exit status" "0" "$RUN_RC"
+assert_eq "the setup command ran in the worktree" "single" "$(cat "${WT_CURSOR}/setup-single.txt" 2>/dev/null)"
+assert_contains "the JSON hook is announced" "[DELEGATE] worktree setup: ${WORK}/.cursor/worktrees.json" "$(run_log)"
+git -C "$WORK" worktree remove --force "$WT_CURSOR" >/dev/null 2>&1 || true
+
+it "prefers setup-worktree-unix and runs a string list in order"
+LANE_ORDER="lane-order-$RANDOM"
+WT_ORDER="${WT_BASE}/${LANE_ORDER}"
+mkdir -p "${WORK}/.cursor"
+cat > "${WORK}/.cursor/worktrees.json" <<'JSON'
+{
+  "setup-worktree-unix": ["echo one > setup-order.txt", "echo two >> setup-order.txt"],
+  "setup-worktree": "echo fallback > setup-fallback.txt"
+}
+JSON
+run_delegate --role coder --fallback none --worktree --worktree-name "$LANE_ORDER"
+assert_eq "exit status" "0" "$RUN_RC"
+assert_eq "both list commands ran in order" $'one\ntwo' "$(cat "${WT_ORDER}/setup-order.txt" 2>/dev/null)"
+assert_eq "the lower-priority setup-worktree did not run" "" "$(cat "${WT_ORDER}/setup-fallback.txt" 2>/dev/null)"
+git -C "$WORK" worktree remove --force "$WT_ORDER" >/dev/null 2>&1 || true
+
+it "fails clearly when .cursor/worktrees.json is invalid, keeping the worktree"
+LANE_BADJSON="lane-badjson-$RANDOM"
+WT_BADJSON="${WT_BASE}/${LANE_BADJSON}"
+printf 'not json at all\n' > "${WORK}/.cursor/worktrees.json"
+run_delegate --role coder --fallback none --worktree --worktree-name "$LANE_BADJSON"
+assert_eq "exit status" "1" "$RUN_RC"
+assert_eq "claude is never launched" "" "$(claude_argv)"
+assert_contains "the error names the unparseable file" "cannot parse" "$(run_log)"
+assert_file_exists "the worktree is kept for inspection" "$WT_BADJSON"
+rm -rf "${WORK}/.cursor"
+git -C "$WORK" worktree remove --force "$WT_BADJSON" >/dev/null 2>&1 || true
+
+it "aborts before launching the agent when worktree setup fails, keeping the worktree"
+LANE_FAIL="lane-fail-$RANDOM"
+WT_FAIL="${WT_BASE}/${LANE_FAIL}"
+mkdir -p "${WORK}/.agents/delegation"
+cat > "${WORK}/.agents/delegation/worktree-setup.sh" <<'SH'
+#!/usr/bin/env bash
+exit 7
+SH
+run_delegate --role coder --fallback none --worktree --worktree-name "$LANE_FAIL"
+assert_eq "exit status" "1" "$RUN_RC"
+assert_eq "claude is never launched" "" "$(claude_argv)"
+assert_contains "the error names the failed setup" "worktree setup failed" "$(run_log)"
+assert_file_exists "the worktree is kept for inspection" "$WT_FAIL"
+rm -rf "${WORK}/.agents"
+git -C "$WORK" worktree remove --force "$WT_FAIL" >/dev/null 2>&1 || true
+
+it "skips the worktree setup hook with --skip-worktree-setup"
+LANE_SKIP="lane-skip-$RANDOM"
+WT_SKIP="${WT_BASE}/${LANE_SKIP}"
+mkdir -p "${WORK}/.agents/delegation"
+cat > "${WORK}/.agents/delegation/worktree-setup.sh" <<'SH'
+#!/usr/bin/env bash
+echo ran > setup-ran.txt
+SH
+run_delegate --role coder --fallback none --worktree --worktree-name "$LANE_SKIP" --skip-worktree-setup
+assert_eq "exit status" "0" "$RUN_RC"
+assert_eq "the setup hook did not run" "" "$(cat "${WT_SKIP}/setup-ran.txt" 2>/dev/null)"
+assert_not_contains "no setup is announced" "worktree setup" "$(run_log)"
+git -C "$WORK" worktree remove --force "$WT_SKIP" >/dev/null 2>&1 || true
+
+it "skips the worktree setup hook when DELEGATE_SKIP_WORKTREE_SETUP=1"
+LANE_ENVSKIP="lane-envskip-$RANDOM"
+WT_ENVSKIP="${WT_BASE}/${LANE_ENVSKIP}"
+printf '%s\n' 'DELEGATE_SKIP_WORKTREE_SETUP=1' | write_user_config
+run_delegate --role coder --fallback none --worktree --worktree-name "$LANE_ENVSKIP"
+assert_eq "exit status" "0" "$RUN_RC"
+assert_eq "the setup hook did not run" "" "$(cat "${WT_ENVSKIP}/setup-ran.txt" 2>/dev/null)"
+assert_not_contains "no setup is announced" "worktree setup" "$(run_log)"
+rm -rf "${WORK}/.agents"
+: > "$USER_CFG_FILE"
+git -C "$WORK" worktree remove --force "$WT_ENVSKIP" >/dev/null 2>&1 || true
+
 git -C "$WORK" worktree remove --force "$WT_A" >/dev/null 2>&1 || true
 git -C "$WORK" worktree remove --force "$WT_AUTO" >/dev/null 2>&1 || true
 git -C "$WORK" worktree remove --force "$WT_DIRTY" >/dev/null 2>&1 || true
@@ -781,6 +890,16 @@ run_delegate --role fast --fallback none
 assert_eq "invalid sandbox rejected" "2" "$RUN_RC"
 assert_eq "agent is never launched on invalid sandbox" "" "$(agent_argv)"
 
+it "passes --auto-review to Cursor only when DELEGATE_CURSOR_AUTO_REVIEW is on"
+printf '%s\n' 'DELEGATE_ROLE_FAST=cursor:auto' | write_user_config
+run_delegate --role fast --fallback none
+assert_eq "exit status" "0" "$RUN_RC"
+assert_not_contains "auto-review stays off by default" "--auto-review" "$(agent_argv)"
+printf '%s\n' 'DELEGATE_ROLE_FAST=cursor:auto' 'DELEGATE_CURSOR_AUTO_REVIEW=1' | write_user_config
+run_delegate --role fast --fallback none
+assert_eq "exit status with auto-review" "0" "$RUN_RC"
+assert_contains "auto-review is passed through" "--auto-review" "$(agent_argv)"
+
 it "falls back bidirectionally between Claude Code and Cursor auto on quota 429"
 printf '%s\n' 'DELEGATE_ROLE_CODER=claude:sonnet' 'DELEGATE_ROLE_FAST=cursor:auto' 'DELEGATE_DEFAULT_FALLBACK=fast' | write_user_config
 export STUB_CLAUDE_MODE=quota_429
@@ -793,5 +912,112 @@ run_delegate --role fast --fallback coder
 unset STUB_AGENT_MODE
 assert_eq "cursor->claude fallback exit" "0" "$RUN_RC"
 assert_eq "claude took over" "done by claude" "$(json_field result "$OUT")"
+
+it "tri profile: scout skips the same-channel heavy hop and falls back to claude fast with medium effort"
+cp "${SKILL_DIR}/profiles/tri-neon-deepseek-cursor.env" "$USER_CFG_FILE"
+export STUB_AGENT_MODE=quota_429
+run_delegate --role scout
+unset STUB_AGENT_MODE
+assert_eq "exit status" "0" "$RUN_RC"
+assert_contains "claude took over" "done by claude" "$(json_field result "$OUT")"
+assert_contains "the identical cursor:auto heavy hop is skipped" "Skipping 'heavy'" "$(run_log)"
+assert_eq "fast's configured effort is used" "medium" "$(effort_value_passed_to_claude)"
+
+it "tri profile: coder falls back to Cursor auto heavy on quota 429"
+cp "${SKILL_DIR}/profiles/tri-neon-deepseek-cursor.env" "$USER_CFG_FILE"
+export STUB_CLAUDE_MODE=quota_429
+run_delegate --role coder
+unset STUB_CLAUDE_MODE
+assert_eq "exit status" "0" "$RUN_RC"
+assert_contains "cursor heavy took over" "done by cursor" "$(json_field result "$OUT")"
+
+it "rejects cursor immediately when the agent CLI is missing, even with preflight disabled"
+# Hide every directory that provides an `agent` binary, but keep the claude/agy stubs reachable.
+AGENTLESS_BIN="${FAKE_HOME}/bin-no-agent"
+mkdir -p "$AGENTLESS_BIN"
+ln -sf "${FAKE_HOME}/bin/claude" "${AGENTLESS_BIN}/claude"
+ln -sf "${FAKE_HOME}/bin/agy" "${AGENTLESS_BIN}/agy"
+AGENTLESS_PATH=""
+IFS=':' read -r -a AGENTLESS_PARTS <<< "$PATH"
+for AGENTLESS_PART in "${AGENTLESS_PARTS[@]}"; do
+  [[ -x "${AGENTLESS_PART}/agent" ]] && continue
+  AGENTLESS_PATH+="${AGENTLESS_PATH:+:}${AGENTLESS_PART}"
+done
+AGENTLESS_PATH="${AGENTLESS_BIN}:${AGENTLESS_PATH}"
+printf '%s\n' 'DELEGATE_ROLE_FAST=cursor:auto' 'DELEGATE_PREFLIGHT_TIMEOUT=0' | write_user_config
+only_proxy_env ""
+RUN_ENV+=("PATH=${AGENTLESS_PATH}")
+run_delegate --role fast --fallback coder
+assert_eq "exit status" "0" "$RUN_RC"
+assert_contains "claude fallback took over" "done by claude" "$(json_field result "$OUT")"
+assert_eq "agent is never launched" "" "$(agent_argv)"
+assert_contains "reason names the missing binary" "agent CLI not found in PATH" "$(run_log)"
+
+it "refuses to start cursor when its loopback proxy is down, and recovers when the ensure command brings it back"
+CURSOR_DEAD_PORT="$(free_port)"
+CURSOR_ENSURE_PORT="$(free_port)"
+printf '%s\n' 'DELEGATE_ROLE_FAST=cursor:auto' 'DELEGATE_PREFLIGHT_TIMEOUT=5' | write_user_config
+only_proxy_env "http://127.0.0.1:${CURSOR_DEAD_PORT}"
+run_delegate --role fast --fallback none
+assert_eq "exit status" "1" "$RUN_RC"
+assert_eq "agent is never launched" "" "$(agent_argv)"
+assert_contains "reason names the dead proxy" "127.0.0.1:${CURSOR_DEAD_PORT}" "$(run_log)"
+printf '%s\n' 'DELEGATE_ROLE_FAST=cursor:auto' 'DELEGATE_PREFLIGHT_TIMEOUT=5' \
+  "DELEGATE_PROXY_ENSURE_CMD=python3 -I ${FAKE_HOME}/ensure_proxy.py ${CURSOR_ENSURE_PORT} ${LOGS}/cursor-ensure.pid" | write_user_config
+[[ -n "${ENSURE_PID}" ]] && kill "${ENSURE_PID}" 2>/dev/null
+only_proxy_env "http://127.0.0.1:${CURSOR_ENSURE_PORT}"
+run_delegate --role fast --fallback none
+assert_eq "exit status after proxy recovery" "0" "$RUN_RC"
+assert_contains "agent starts after the proxy is back" "--model" "$(agent_argv)"
+assert_file_exists "ensure command ran" "${LOGS}/cursor-ensure.pid"
+[[ -s "${LOGS}/cursor-ensure.pid" ]] && ENSURE_PID="$(cat "${LOGS}/cursor-ensure.pid")"
+
+it "injects the dispatch protocol into the Cursor prompt and keeps a dash-leading brief behind --"
+DASH_BRIEF="${WORK}/dash-brief.md"
+printf '%s\n' '---' '## 目标' 'leading dashes must stay a prompt' > "$DASH_BRIEF"
+printf '%s\n' 'DELEGATE_ROLE_FAST=cursor:auto' | write_user_config
+ORIG_BRIEF="$BRIEF"
+BRIEF="$DASH_BRIEF"
+run_delegate --role fast --fallback none
+assert_eq "exit status" "0" "$RUN_RC"
+assert_contains "the protocol leads the prompt" "-- Non-interactive dispatch protocol:" "$(cat "${LOGS}/agent.calls")"
+assert_contains "the protocol forbids clarifying questions" "Never ask a clarifying question" "$(agent_argv)"
+assert_contains "the dash-leading brief still reaches agent" "leading dashes must stay a prompt" "$(agent_argv)"
+run_delegate --role fast --fallback none --no-dispatch-protocol
+assert_eq "exit status without the protocol" "0" "$RUN_RC"
+assert_not_contains "no protocol is injected" "Non-interactive dispatch protocol" "$(agent_argv)"
+assert_contains "the dash brief sits behind -- as an argument" "-- ---" "$(cat "${LOGS}/agent.calls")"
+only_proxy_env ""
+RUN_ENV+=("DELEGATE_DISPATCH_PROTOCOL=0")
+run_delegate --role fast --fallback none
+assert_not_contains "the env switch also suppresses the protocol" "Non-interactive dispatch protocol" "$(agent_argv)"
+assert_contains "the dash brief stays behind -- with the env switch" "-- ---" "$(cat "${LOGS}/agent.calls")"
+BRIEF="$ORIG_BRIEF"
+
+it "keeps the login failure reason and falls back to Claude Code when Cursor is not logged in"
+printf '%s\n' 'DELEGATE_ROLE_FAST=cursor:auto' | write_user_config
+export STUB_AGENT_MODE=stdout_error
+run_delegate --role fast --fallback coder
+assert_eq "fallback exit status" "0" "$RUN_RC"
+assert_contains "claude took over" "done by claude" "$(json_field result "$OUT")"
+assert_contains "the saved cursor output keeps the login reason" "Not logged in" "$(cat "${WORK}/out.failed-fast.json")"
+assert_contains "the log records why it fell back" "Not logged in" "$(run_log)"
+run_delegate --role fast --fallback none
+assert_eq "no-fallback exit status" "1" "$RUN_RC"
+assert_contains "the failure report keeps the login reason" "Not logged in" "$(report attempts 0 reason)"
+unset STUB_AGENT_MODE
+
+it "extracts a Cursor error event when no result event arrives and falls back to Claude Code"
+printf '%s\n' 'DELEGATE_ROLE_FAST=cursor:auto' | write_user_config
+export STUB_AGENT_MODE=error_event
+run_delegate --role fast --fallback coder
+assert_eq "fallback exit status" "0" "$RUN_RC"
+assert_contains "claude took over" "done by claude" "$(json_field result "$OUT")"
+assert_contains "the saved cursor output holds the error event" '"type": "error"' "$(cat "${WORK}/out.failed-fast.json")"
+assert_contains "the saved event carries the API error" "503 service unavailable" "$(cat "${WORK}/out.failed-fast.json")"
+run_delegate --role fast --fallback none
+assert_eq "no-fallback exit status" "1" "$RUN_RC"
+assert_contains "the report reason comes from the error event" "503 service unavailable" "$(report attempts 0 reason)"
+unset STUB_AGENT_MODE
 
 finish

@@ -43,7 +43,10 @@ VALUE_OPTIONS = {
     "--effort", "--max-budget", "--timeout", "--resume", "--session-id",
     "--fallback", "--progress", "--worktree-name",
 }
-FLAG_OPTIONS = {"--keep-session", "--resolve-only", "--no-skills", "--strict-mcp", "--worktree"}
+FLAG_OPTIONS = {
+    "--keep-session", "--resolve-only", "--no-skills", "--strict-mcp", "--worktree",
+    "--skip-worktree-setup",
+}
 # A worktree lane name becomes one directory under the temp worktree root, so it must stay a
 # single safe segment: no separators, no `.`/`..`, no leading dash, no odd characters. This is
 # the same rule run_delegate.sh enforces before creating the lane.

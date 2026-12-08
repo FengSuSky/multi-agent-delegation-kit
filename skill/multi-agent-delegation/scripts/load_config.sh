@@ -190,8 +190,12 @@ DEFAULTS = {
     # Claude Code startup trims: 1 skips plugin skills/commands or restricts MCP connections.
     "DELEGATE_NO_SKILLS": "0",
     "DELEGATE_STRICT_MCP": "0",
-    # Cursor CLI sandbox mode: enabled | disabled | empty (use CLI default).
+    # Cursor CLI sandbox mode: enabled | disabled | empty (use CLI default). Auto review adds
+    # `--auto-review` to Cursor runs when on; a fresh --worktree runs the project setup hook unless
+    # DELEGATE_SKIP_WORKTREE_SETUP=1 turns that off.
     "DELEGATE_CURSOR_SANDBOX": "",
+    "DELEGATE_CURSOR_AUTO_REVIEW": "0",
+    "DELEGATE_SKIP_WORKTREE_SETUP": "0",
     # Preflight: seconds to wait for the endpoint (0 disables); optional command that brings a
     # loopback proxy or tunnel back when it is down.
     "DELEGATE_PREFLIGHT_TIMEOUT": "5",
@@ -349,6 +353,8 @@ for k in [
     "DELEGATE_NO_SKILLS",
     "DELEGATE_STRICT_MCP",
     "DELEGATE_CURSOR_SANDBOX",
+    "DELEGATE_CURSOR_AUTO_REVIEW",
+    "DELEGATE_SKIP_WORKTREE_SETUP",
     "DELEGATE_PREFLIGHT_TIMEOUT",
     "DELEGATE_PROXY_ENSURE_CMD",
     "DELEGATE_HEARTBEAT_INTERVAL",

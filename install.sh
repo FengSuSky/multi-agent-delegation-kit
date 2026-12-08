@@ -12,7 +12,7 @@ Options:
   --with-rules          Also idempotently inject delegation rules into ~/.gemini/AGENTS.md and ~/.claude/CLAUDE.md
   --with-prompts        Also install the full prompt templates from prompts/ into ~/.gemini/AGENTS.md and ~/.claude/CLAUDE.md (backs up existing files)
   --with-hooks          Also install the AGY PreToolUse guard hook into ~/.gemini/config/hooks.json (backs up, keeps other hooks)
-  --profile <name>      Initialize user config from a built-in profile (agy-cursor-zhipu | agy-neon-claude | claude-deepseek-glm | agy-only)
+  --profile <name>      Initialize user config from a built-in profile (agy-cursor-zhipu | agy-neon-claude | claude-cursor-auto | claude-deepseek-glm | tri-neon-deepseek-cursor | agy-only)
   --init-project <dir>  Also scaffold <dir>/.agents/delegation/{config.env,overrides.md} if missing
   --dry-run             Preview all actions without modifying any files
   -h, --help            Show this help

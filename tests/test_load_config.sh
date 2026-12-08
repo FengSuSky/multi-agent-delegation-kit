@@ -76,4 +76,15 @@ printf '%s\n' 'DELEGATE_ROLE_SCOUT_EFFORT=low' > "$USER_CFG"
 out="$(bash "$LOADER" --show --dir "$FAKE_HOME")"
 assert_contains "show names the scout effort and source" "effort=low [user]" "$out"
 
+it "exposes DELEGATE_CURSOR_SANDBOX with empty default and lists claude-cursor-auto profile"
+: > "$USER_CFG"
+out="$(bash "$LOADER" --json --dir "$FAKE_HOME")"
+assert_contains "cursor sandbox defaults to empty" '"DELEGATE_CURSOR_SANDBOX": ""' "$out"
+profiles="$(bash "$LOADER" --list-profiles)"
+assert_contains "claude-cursor-auto profile is listed" "claude-cursor-auto" "$profiles"
+
+it "reads DELEGATE_CURSOR_SANDBOX from user config"
+printf '%s\n' 'DELEGATE_CURSOR_SANDBOX=enabled' > "$USER_CFG"
+assert_eq "cursor sandbox override" "DELEGATE_CURSOR_SANDBOX=enabled" "$(exported DELEGATE_CURSOR_SANDBOX)"
+
 finish

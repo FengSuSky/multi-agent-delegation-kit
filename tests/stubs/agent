@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Fake Cursor CLI (`agent`) for tests: logs one line per call, records the last argv,
+# then behaves as $STUB_AGENT_MODE.
+printf '%s\n' "${*//$'\n'/⏎}" >> "${STUB_LOG_DIR:?}/agent.calls"
+printf '%s\n' "$@" > "${STUB_LOG_DIR}/agent.argv"
+
+if [[ "$(wc -l < "${STUB_LOG_DIR}/agent.calls" | tr -d ' ')" -le "${STUB_AGENT_FAIL_CALLS:-0}" ]]; then
+  printf '%s\n' '{"type":"result","subtype":"error","is_error":true,"result":"API Error: quota exceeded (429)"}'
+  exit 1
+fi
+
+case "${STUB_AGENT_MODE:-ok}" in
+  ok)
+    printf '%s\n' '{"type":"system","subtype":"init","session_id":"cursor-sess-1","model":"auto"}'
+    printf '%s\n' '{"type":"tool_call","subtype":"started","call_id":"call_1","tool_call":{"readToolCall":{"args":{"path":"src/app.py"}}},"session_id":"cursor-sess-1"}'
+    printf '%s\n' '{"type":"tool_call","subtype":"completed","call_id":"call_1","tool_call":{"readToolCall":{"args":{"path":"src/app.py"}}},"session_id":"cursor-sess-1"}'
+    [[ -z "${STUB_AGENT_SLEEP:-}" ]] || sleep "${STUB_AGENT_SLEEP}"
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done by cursor","session_id":"cursor-sess-1"}'
+    ;;
+  quota_429)
+    printf '%s\n' '{"type":"result","subtype":"error","is_error":true,"result":"API Error: Request rejected (429) usage limit reached"}'
+    exit 1
+    ;;
+  error_json)
+    printf '%s\n' '{"type":"result","subtype":"error","is_error":true,"result":"API Error: Connection refused"}'
+    ;;
+  *)
+    echo "stub agent: unknown STUB_AGENT_MODE=${STUB_AGENT_MODE}" >&2
+    exit 99
+    ;;
+esac

@@ -154,7 +154,7 @@ format_elapsed() { # <seconds> -> 45s | 3m05s | 1h02m03s
   fi
 }
 
-progress_summary() { # <events path> -> "N tool calls, last: <tool> <target>", from whole lines of a Claude Code stream
+progress_summary() { # <events path> -> "N tool calls, last: <tool> <target>", from Claude Code or Cursor stream-json
   python3 -I - "$1" <<'PY'
 import json, sys
 
@@ -164,6 +164,12 @@ count, last = 0, ""
 def show(text):
     print(text)
     raise SystemExit(0)
+
+
+def pick_target(args):
+    if not isinstance(args, dict):
+        return ""
+    return next((str(args[key]) for key in ("file_path", "command", "pattern", "path", "prompt") if args.get(key)), "")
 
 
 try:
@@ -177,15 +183,22 @@ with handle:
             event = json.loads(line)
         except ValueError:
             continue  # the last line is still being written
-        if not isinstance(event, dict) or event.get("type") != "assistant":
+        if not isinstance(event, dict):
             continue
-        content = (event.get("message") or {}).get("content")
-        for block in content if isinstance(content, list) else []:
-            if isinstance(block, dict) and block.get("type") == "tool_use":
-                args = block.get("input") if isinstance(block.get("input"), dict) else {}
+        ev_type = event.get("type")
+        if ev_type == "assistant":
+            content = (event.get("message") or {}).get("content")
+            for block in content if isinstance(content, list) else []:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    count += 1
+                    last = " ".join("{} {}".format(block.get("name"), pick_target(block.get("input"))).split())[:90]
+        elif ev_type == "tool_call" and event.get("subtype") in (None, "started"):
+            tc = event.get("tool_call")
+            if isinstance(tc, dict) and tc:
+                name, payload = next(iter(tc.items()))
+                args = payload.get("args") if isinstance(payload, dict) else {}
                 count += 1
-                target = next((str(args[key]) for key in ("file_path", "command", "pattern", "path", "prompt") if args.get(key)), "")
-                last = " ".join("{} {}".format(block.get("name"), target).split())[:90]
+                last = " ".join("{} {}".format(name, pick_target(args)).split())[:90]
 if not count:
     show("started, no tool calls yet")
 show("{} tool call{}, last: {}".format(count, "" if count == 1 else "s", last))
@@ -286,6 +299,15 @@ STRICT_MCP=0
 if [[ "$CLI_STRICT_MCP" == "1" ]] || bool_enabled "${DELEGATE_STRICT_MCP:-0}"; then
   STRICT_MCP=1
 fi
+
+CURSOR_SANDBOX="${DELEGATE_CURSOR_SANDBOX:-}"
+case "$CURSOR_SANDBOX" in
+  ""|enabled|disabled) ;;
+  *)
+    echo "Error: invalid DELEGATE_CURSOR_SANDBOX='${CURSOR_SANDBOX}' (expected enabled, disabled, or empty)." >&2
+    exit 2
+    ;;
+esac
 
 # load_config.sh drops every key outside its whitelist, so this switch arrives through the environment.
 DISPATCH_PROTOCOL="${CLI_DISPATCH_PROTOCOL:-${DELEGATE_DISPATCH_PROTOCOL:-1}}"
@@ -415,6 +437,8 @@ resolve_target() {
       RES_API_KEY_ENV="${!key_var:-}"
       if [[ "$t" == "architect" ]]; then
         RES_MODE="plan"
+      elif [[ "$t" == "scout" ]]; then
+        RES_MODE="ask"
       fi
       ;;
     hydrogen-low)
@@ -874,10 +898,18 @@ ${prompt}"
       return "$rc"
       ;;
     cursor)
-      local args=(-p --trust --model "$model" --output-format json)
+      local args=(-p --trust --model "$model" --output-format stream-json)
       [[ "$mode" == "plan" ]] && args+=(--mode plan)
+      [[ "$mode" == "ask" ]] && args+=(--mode ask)
+      [[ -n "$CURSOR_SANDBOX" ]] && args+=(--sandbox "$CURSOR_SANDBOX")
       [[ -n "$resume_id" ]] && args+=(--resume "$resume_id")
-      run_with_progress "${name} (cursor:${model})" "" /dev/null "$out_path" "$err_log" "${out_path}.pid" /usr/bin/time -p agent "${args[@]}" "$BRIEF_CONTENT"
+      local events_path="${out_path}.events.jsonl"
+      rm -f "$events_path"
+      run_with_progress "${name} (cursor:${model})" "$events_path" /dev/null "$events_path" "$err_log" "${out_path}.pid" \
+        /usr/bin/time -p agent "${args[@]}" "$BRIEF_CONTENT"
+      local rc=$?
+      extract_result "$events_path" > "$out_path"
+      return "$rc"
       ;;
     *)
       echo "Error: unsupported harness '${harness}' (supported: agy, claude, cursor)." >&2

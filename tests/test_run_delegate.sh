@@ -13,9 +13,9 @@ ENSURE_PID=""
 
 mkdir -p "$WORK" "$LOGS"
 printf '## 目标\ndo the thing\n' > "$BRIEF"
-cp "${KIT_DIR}/tests/stubs/claude" "${KIT_DIR}/tests/stubs/agy" "${FAKE_HOME}/bin/"
+cp "${KIT_DIR}/tests/stubs/claude" "${KIT_DIR}/tests/stubs/agy" "${KIT_DIR}/tests/stubs/agent" "${FAKE_HOME}/bin/"
 cp "${KIT_DIR}/tests/stubs/ensure_proxy.py" "${FAKE_HOME}/ensure_proxy.py"
-chmod +x "${FAKE_HOME}/bin/claude" "${FAKE_HOME}/bin/agy"
+chmod +x "${FAKE_HOME}/bin/claude" "${FAKE_HOME}/bin/agy" "${FAKE_HOME}/bin/agent"
 export STUB_LOG_DIR="${LOGS}"
 
 cleanup() {
@@ -31,7 +31,7 @@ run_delegate() { # <args...> -> exit status in RUN_RC (and as return value); ext
   local rc
   # Never depend on the proxy the real shell happens to export.
   [[ ${#RUN_ENV[@]} -eq 0 ]] && only_proxy_env ""
-  rm -f "${LOGS}"/claude.argv "${LOGS}"/claude.calls "${LOGS}"/claude.stdin "${LOGS}"/claude.proxyenv "${LOGS}"/agy.argv "${LOGS}"/agy.calls "${OUT}" "${WORK}"/out.failed-*.json
+  rm -f "${LOGS}"/claude.argv "${LOGS}"/claude.calls "${LOGS}"/claude.stdin "${LOGS}"/claude.proxyenv "${LOGS}"/agy.argv "${LOGS}"/agy.calls "${LOGS}"/agent.argv "${LOGS}"/agent.calls "${OUT}" "${WORK}"/out.failed-*.json
   [[ -n "${KEEP_EVENTS:-}" ]] || rm -f "${OUT}.events.jsonl"
   rm -f "${OUT}.pid"
   env ${RUN_ENV[@]+"${RUN_ENV[@]}"} bash "$DELEGATE" --dir "$WORK" --brief "$BRIEF" --out "$OUT" "$@" > "${LOGS}/run.log" 2>&1
@@ -44,6 +44,7 @@ run_delegate() { # <args...> -> exit status in RUN_RC (and as return value); ext
 run_log() { cat "${LOGS}/run.log" 2>/dev/null; }
 claude_argv() { cat "${LOGS}/claude.argv" 2>/dev/null; }
 agy_argv() { cat "${LOGS}/agy.argv" 2>/dev/null; }
+agent_argv() { cat "${LOGS}/agent.argv" 2>/dev/null; }
 
 budget_value_passed_to_claude() { # -> the value following --max-budget-usd, or empty when the flag is absent
   grep -A1 -x -- '--max-budget-usd' "${LOGS}/claude.argv" 2>/dev/null | tail -n 1
@@ -739,5 +740,58 @@ cp "${KIT_DIR}/tests/stubs/claude" "${FAKE_HOME}/bin/claude"
 git -C "$WORK" worktree remove --force "$WT_A" >/dev/null 2>&1 || true
 git -C "$WORK" worktree remove --force "$WT_AUTO" >/dev/null 2>&1 || true
 git -C "$WORK" worktree remove --force "$WT_DIRTY" >/dev/null 2>&1 || true
+
+echo "cursor harness (auto, stream-json, ask/plan, sandbox, fallback)"
+
+it "streams Cursor auto events to sidecar and extracts the final result"
+printf '%s\n' 'DELEGATE_ROLE_FAST=cursor:auto' | write_user_config
+run_delegate --role fast --fallback none
+assert_eq "exit status" "0" "$RUN_RC"
+assert_contains "agent uses auto model" "auto" "$(agent_argv)"
+assert_contains "agent streams ndjson" "stream-json" "$(agent_argv)"
+assert_eq "result extracted from stream" "done by cursor" "$(json_field result "$OUT")"
+assert_eq "session id preserved" "cursor-sess-1" "$(json_field session_id "$OUT")"
+assert_contains "event stream kept beside output" '"type":"tool_call"' "$(cat "${OUT}.events.jsonl")"
+
+it "reports Cursor tool_call progress on stderr heartbeat"
+printf '%s\n' 'DELEGATE_ROLE_FAST=cursor:auto' 'DELEGATE_HEARTBEAT_INTERVAL=1' | write_user_config
+export STUB_AGENT_SLEEP=3
+run_delegate --role fast --fallback none
+unset STUB_AGENT_SLEEP
+assert_eq "exit status" "0" "$RUN_RC"
+assert_match "heartbeat parses Cursor tool_call" '\[DELEGATE\] fast \(cursor:auto\) [0-9]+s, 1 tool call, last: readToolCall src/app\.py' "$(run_log)"
+
+it "passes --mode ask for scout and --mode plan for architect on cursor"
+printf '%s\n' 'DELEGATE_ROLE_SCOUT=cursor:auto' 'DELEGATE_ROLE_ARCHITECT=cursor:auto' | write_user_config
+run_delegate --role scout --fallback none
+assert_eq "scout exit status" "0" "$RUN_RC"
+assert_contains "scout passes --mode ask" "ask" "$(agent_argv)"
+run_delegate --role architect --fallback none
+assert_eq "architect exit status" "0" "$RUN_RC"
+assert_contains "architect passes --mode plan" "plan" "$(agent_argv)"
+
+it "passes --sandbox when DELEGATE_CURSOR_SANDBOX is configured and rejects invalid values"
+printf '%s\n' 'DELEGATE_ROLE_FAST=cursor:auto' 'DELEGATE_CURSOR_SANDBOX=enabled' | write_user_config
+run_delegate --role fast --fallback none
+assert_eq "exit status" "0" "$RUN_RC"
+assert_contains "sandbox flag passed" "--sandbox" "$(agent_argv)"
+assert_contains "sandbox enabled" "enabled" "$(agent_argv)"
+printf '%s\n' 'DELEGATE_ROLE_FAST=cursor:auto' 'DELEGATE_CURSOR_SANDBOX=strict' | write_user_config
+run_delegate --role fast --fallback none
+assert_eq "invalid sandbox rejected" "2" "$RUN_RC"
+assert_eq "agent is never launched on invalid sandbox" "" "$(agent_argv)"
+
+it "falls back bidirectionally between Claude Code and Cursor auto on quota 429"
+printf '%s\n' 'DELEGATE_ROLE_CODER=claude:sonnet' 'DELEGATE_ROLE_FAST=cursor:auto' 'DELEGATE_DEFAULT_FALLBACK=fast' | write_user_config
+export STUB_CLAUDE_MODE=quota_429
+run_delegate --role coder
+unset STUB_CLAUDE_MODE
+assert_eq "claude->cursor fallback exit" "0" "$RUN_RC"
+assert_eq "cursor took over" "done by cursor" "$(json_field result "$OUT")"
+export STUB_AGENT_MODE=quota_429
+run_delegate --role fast --fallback coder
+unset STUB_AGENT_MODE
+assert_eq "cursor->claude fallback exit" "0" "$RUN_RC"
+assert_eq "claude took over" "done by claude" "$(json_field result "$OUT")"
 
 finish

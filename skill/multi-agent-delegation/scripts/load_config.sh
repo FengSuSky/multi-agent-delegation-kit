@@ -175,6 +175,12 @@ DEFAULTS = {
     "DELEGATE_ROLE_HEAVY_API_KEY_ENV": "",
     "DELEGATE_ROLE_ARCHITECT_BASE_URL": "",
     "DELEGATE_ROLE_ARCHITECT_API_KEY_ENV": "",
+    # Optional per-role Claude Code reasoning effort; empty falls back to DELEGATE_DEFAULT_EFFORT.
+    "DELEGATE_ROLE_SCOUT_EFFORT": "",
+    "DELEGATE_ROLE_FAST_EFFORT": "",
+    "DELEGATE_ROLE_CODER_EFFORT": "",
+    "DELEGATE_ROLE_HEAVY_EFFORT": "",
+    "DELEGATE_ROLE_ARCHITECT_EFFORT": "",
     # Execution & fallback defaults
     "DELEGATE_DEFAULT_FALLBACK": "fast",
     "DELEGATE_DEFAULT_TEST_CMD": "python3",
@@ -325,6 +331,10 @@ for k in ROLE_KEYS:
     extra = ""
     if base_url or key_env:
         extra = f" (endpoint={base_url or 'default'}, key_env={key_env or 'default'})"
+    effort_key = f"{k}_EFFORT"
+    effort = values.get(effort_key, "")
+    if effort:
+        extra += f" (effort={effort} [{sources.get(effort_key, 'default')}])"
     print(f"  {role_name:10} -> {values[k]!r:32} [{sources[k]}]{extra}")
 print("")
 print("Execution & Fallback Defaults:")

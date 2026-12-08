@@ -377,6 +377,51 @@ class DelegationCommandTest(HookTestCase):
         command = self.delegation_command("--no-skills", "--strict-mcp")
         self.assertEqual(self.run_command(command), AUTO_ALLOW)
 
+    def test_auto_allows_a_worktree_lane_when_enabled(self):
+        self.configure("DELEGATE_AUTO_ALLOW_DELEGATE=1")
+        command = self.delegation_command("--worktree", "--worktree-name", "lane-a")
+        self.assertEqual(self.run_command(command), AUTO_ALLOW)
+
+    def test_auto_allows_a_worktree_without_a_name_when_enabled(self):
+        self.configure("DELEGATE_AUTO_ALLOW_DELEGATE=1")
+        self.assertEqual(self.run_command(self.delegation_command("--worktree")), AUTO_ALLOW)
+
+    def test_auto_allows_a_worktree_lane_on_the_short_delegate_command(self):
+        self.configure("DELEGATE_AUTO_ALLOW_DELEGATE=1")
+        command = self.delegate_command("--worktree", "--worktree-name", "lane-a")
+        self.assertEqual(self.run_command(command), AUTO_ALLOW)
+
+    def test_accepts_safe_worktree_names(self):
+        self.configure("DELEGATE_AUTO_ALLOW_DELEGATE=1")
+        for name in ("lane-a", "lane_a", "lane.a", "lane-20261207-1"):
+            with self.subTest(name=name):
+                command = self.delegation_command("--worktree", "--worktree-name", name)
+                self.assertEqual(self.run_command(command), AUTO_ALLOW)
+
+    def test_refuses_worktree_name_without_worktree(self):
+        self.configure("DELEGATE_AUTO_ALLOW_DELEGATE=1")
+        command = self.delegation_command("--worktree-name", "lane-a")
+        self.assertEqual(self.run_command(command), ASK)
+
+    def test_refuses_a_repeated_worktree_flag(self):
+        self.configure("DELEGATE_AUTO_ALLOW_DELEGATE=1")
+        command = self.delegation_command("--worktree", "--worktree")
+        self.assertEqual(self.run_command(command), ASK)
+
+    def test_refuses_a_repeated_worktree_name(self):
+        self.configure("DELEGATE_AUTO_ALLOW_DELEGATE=1")
+        command = self.delegation_command(
+            "--worktree", "--worktree-name", "lane-a", "--worktree-name", "lane-b",
+        )
+        self.assertEqual(self.run_command(command), ASK)
+
+    def test_refuses_an_unsafe_worktree_name(self):
+        self.configure("DELEGATE_AUTO_ALLOW_DELEGATE=1")
+        for name in ("../x", "a/b", ".", "..", "-lane", "lane~x", "lane name"):
+            with self.subTest(name=name):
+                command = self.delegation_command("--worktree", "--worktree-name", name)
+                self.assertEqual(self.run_command(command), ASK)
+
     def test_auto_allows_delegation_with_multi_prefix_project_test_and_git_whitelist(self):
         self.configure("DELEGATE_AUTO_ALLOW_DELEGATE=1")
         proj_cfg = self.workspace / ".agents" / "delegation" / "config.env"

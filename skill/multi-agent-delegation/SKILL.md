@@ -44,11 +44,12 @@ description: >-
   ```
 - **短命令 `delegate`（优先使用）**：`install.sh` 默认创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链。确认 `~/.local/bin` 在 `PATH` 后，下文所有 `bash ~/.agents/.../run_delegate.sh` 示例均可简写为 `delegate`；未安装软链时回退长命令，参数完全一致（脚本会逐级解析软链定位自身目录）。
 - **脚本自动生效**：`run_delegate.sh` 安全解析 `config.env`（不执行任意 shell 代码），自动应用角色绑定（`harness:model`）、Claude 多国产端点（`*_BASE_URL` / `*_API_KEY_ENV`）、禁用 Harness/角色自动分流与默认参数。
+- **按角色覆写 reasoning effort**：`config.env` 可写 `DELEGATE_ROLE_<ROLE>_EFFORT`（`SCOUT` / `FAST` / `CODER` / `HEAVY` / `ARCHITECT`，取值 `low|medium|high|xhigh|max`）为不同角色单独设置 Claude Code 的 `--effort`，例如 `DELEGATE_ROLE_SCOUT_EFFORT=low`。优先级：`--effort` > 项目级角色值 > 用户级角色值 > 项目级 `DELEGATE_DEFAULT_EFFORT` > 用户级 `DELEGATE_DEFAULT_EFFORT` > `high`；未设置的角色自动回退默认值。`--fallback` 降级时按当前尝试的目标角色重新解析（显式 `--effort` 仍最高优先），`--resolve-only` / `--show-config` 可查看实际生效值。
 - **配置写法**：`config.env` 支持行内注释，但 `#` 前必须留空白（`KEY=value  # 说明`）；`none` / `0` 表示不设对应限制（如 `DELEGATE_DEFAULT_MAX_BUDGET=none`）。
 - **AGY 守卫 Hook（用机制落实路由，而不只靠文字约定）**：`bash install.sh --with-hooks` 把 `guard_subagent.py` 装进 `~/.gemini/config/hooks.json`，对 `invoke_subagent` 与 `run_command` 生效：
   - `Model="inherit"`（让子代理跑在主模型上）默认被**自动改写**为 `flash`（`DELEGATE_INHERIT_SUBAGENT=rewrite`）；`allow` 关闭。Prompt 里带 `[allow-inherit]` 可放行。
   - `deny` 用来把写码任务逼到 coder 通道：`self` 子代理**不论 `Model`**（`flash` / `flash_lite` 也算）连同所有 `inherit` / `pro` 调用一律拦截，只有只读的 `research` 子代理还能跑在 `flash` / `flash_lite` 上。只按 `Model` 拦不住——实测把 `inherit` 改写成 `flash` 之后，主会话会把多文件编码任务直接写成 `Model="flash"` 派出去。
-  - `DELEGATE_AUTO_ALLOW_DELEGATE=1` 时，规范形式的 `run_delegate.sh` 与 `delegate` 短命令（含 `~/.local/bin/delegate`、省略 `--dir` 默认当前目录、`--no-skills` / `--strict-mcp` / `--session-id`）不再弹权限、不再被沙箱拦截（默认关闭，授权范围见第 5 节）。
+  - `DELEGATE_AUTO_ALLOW_DELEGATE=1` 时，规范形式的 `run_delegate.sh` 与 `delegate` 短命令（含 `~/.local/bin/delegate`、省略 `--dir` 默认当前目录、`--no-skills` / `--strict-mcp` / `--session-id` / `--worktree` / `--worktree-name`）不再弹权限、不再被沙箱拦截（默认关闭，授权范围见第 5 节）。
 
 ---
 
@@ -144,7 +145,7 @@ description: >-
   delegate --role coder --brief .runtime/lane-b-brief.md --out .runtime/lane-b.json --worktree --worktree-name lane-b &
   wait
   ```
-  脚本**绝不自动删除 worktree**（含未提交改动或新提交时更不能删）；确认合入后手动 `git worktree remove <path>` 清理。注意：worktree 落在 `${TMPDIR:-/tmp}` 下，而 `agy` Harness 要求 cwd 在 `$HOME` 内，因此并行走道面向 `coder`（Claude Code）等通道；守卫 Hook 的免弹窗白名单暂未收录 `--worktree`，带该选项时会回退 AGY 默认权限确认。
+  脚本**绝不自动删除 worktree**（含未提交改动或新提交时更不能删）；确认合入后手动 `git worktree remove <path>` 清理。守卫 Hook 的免弹窗白名单已收录 `--worktree` / `--worktree-name`（名称须为单段安全名，与脚本校验一致），规范形式的命令在 `DELEGATE_AUTO_ALLOW_DELEGATE=1` 下直接放行；注意 worktree 落在 `${TMPDIR:-/tmp}` 下，而 `agy` Harness 要求 cwd 在 `$HOME` 内，因此并行走道面向 `coder`（Claude Code）等通道。
 - **非 Git 目录**：拷贝到 `~/work/agy-scratch/<task>/`（或 `DELEGATE_SCRATCH_DIR` 指定目录；注意：AGY 禁止在 `/tmp` 下写文件，cwd 必须在 `$HOME` 下）。
 
 ### 步骤 2：撰写五段式任务简报
@@ -183,7 +184,7 @@ delegate --role coder --brief .runtime/fix-auth-brief.md --out .runtime/fix-auth
 # 并行走道加 --worktree（可 --worktree-name <name>）；仅跨目录时才显式加 --dir <path>
 ```
 
-> `--dir` 默认 `.`（当前目录）；`--worktree` 让该次执行在脚本自动创建的独立 git worktree 中进行（见步骤 1）。`--no-skills` / `--strict-mcp` 建议写进 `config.env`（`DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1`），不必每次挂命令行。可加 `--resolve-only` 预览该角色在当前项目下解析出的 `harness / model / endpoint / fallback`，确认无误再执行。
+> `--dir` 默认 `.`（当前目录）；`--worktree` 让该次执行在脚本自动创建的独立 git worktree 中进行（见步骤 1）。`--no-skills` / `--strict-mcp` 建议写进 `config.env`（`DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1`），不必每次挂命令行；`--effort` 也可按角色写进 `config.env`（`DELEGATE_ROLE_<ROLE>_EFFORT`），未设置时回退 `DELEGATE_DEFAULT_EFFORT`。可加 `--resolve-only` 预览该角色在当前项目下解析出的 `harness / model / endpoint / fallback / effort`，确认无误再执行。
 >
 > **落盘位置**：简报与 `--out` 优先放当前项目目录内（如 `.runtime/` 等已忽略目录，或相对路径）；仅在非项目目录 / 需避免污染工作区时才放 `<artifactDirectoryPath>/scratch/`（守卫自动放行）或 `DELEGATE_SCRATCH_DIR`。省略 `--dir` 时 cwd 必须在工作区内；显式 `--dir` 必须在工作区或 `DELEGATE_SCRATCH_DIR` 内。
 >
@@ -210,6 +211,6 @@ delegate --role coder --brief .runtime/fix-auth-brief.md --out .runtime/fix-auth
 - **严禁**子代理修改测试文件以掩盖代码问题（除非任务本身是编写/更新测试）。
 - **严禁**多个写任务共享同一个工作目录。
 - **Git 操作红线**：在 `DELEGATE_DEFAULT_TEST_CMD` 配置 Git 白名单时，**无用户明确指令严禁 `git push`**；**严禁** `--force`、`--force-with-lease` 滥用、`git reset --hard`、`git clean -fd` 等破坏性参数；**严禁** `git add -A` / `git add .`（必须按白名单路径精准暂存）。
-- **`DELEGATE_AUTO_ALLOW_DELEGATE=1` 是一项长期授权**，只在你信任当前主会话时开启：它让规范形式的 `run_delegate.sh` 命令与 `delegate` 短命令免权限确认并绕过 AGY 沙箱，而被委派的 Claude Code 可以在工作目录（`--dir`，默认当前目录）内改文件、执行**配置里**的测试/Git 白名单命令（`Bash(<test-cmd>:*)`）。守卫 Hook 只放行同时满足以下条件的命令，其余一律回到 AGY 默认权限流程：入口为规范形式的 `bash run_delegate.sh` 或 `delegate` / `~/.local/bin/delegate`；角色/预设在已知列表内；只带已知选项（含 `--no-skills` / `--strict-mcp` / `--session-id`），不带自定义 `--test-cmd`；省略 `--dir` 时 cwd 必须在工作区内，显式 `--dir` 在工作区或 `DELEGATE_SCRATCH_DIR` 内；`--brief` / `--out` / `--progress` 在工作区、`DELEGATE_SCRATCH_DIR` 或 `<artifactDirectoryPath>/scratch/` 内；不含 shell 元字符，也没有重复选项。
+- **`DELEGATE_AUTO_ALLOW_DELEGATE=1` 是一项长期授权**，只在你信任当前主会话时开启：它让规范形式的 `run_delegate.sh` 命令与 `delegate` 短命令免权限确认并绕过 AGY 沙箱，而被委派的 Claude Code 可以在工作目录（`--dir`，默认当前目录）内改文件、执行**配置里**的测试/Git 白名单命令（`Bash(<test-cmd>:*)`）。守卫 Hook 只放行同时满足以下条件的命令，其余一律回到 AGY 默认权限流程：入口为规范形式的 `bash run_delegate.sh` 或 `delegate` / `~/.local/bin/delegate`；角色/预设在已知列表内；只带已知选项（含 `--no-skills` / `--strict-mcp` / `--session-id` / `--worktree` / `--worktree-name`），不带自定义 `--test-cmd`；`--worktree-name` 必须与 `--worktree` 同用且为单段安全名（拒绝 `../x`、`a/b`、`.`、`..` 及非法字符）；省略 `--dir` 时 cwd 必须在工作区内，显式 `--dir` 在工作区或 `DELEGATE_SCRATCH_DIR` 内；`--brief` / `--out` / `--progress` 在工作区、`DELEGATE_SCRATCH_DIR` 或 `<artifactDirectoryPath>/scratch/` 内；不含 shell 元字符，也没有重复选项。
 - **守卫 Hook 出错时只会「不干预」**：任何异常都回答 `ask`（回到 AGY 默认权限流程），绝不因为崩溃而放行或拦截。
 - **合规边界**：CLI 委派仅限单用户在人工发起的当前工作流中按需调用，**严禁** 24/7 无人值守挂机循环或接入违规第三方代理。

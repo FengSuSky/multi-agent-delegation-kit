@@ -52,4 +52,28 @@ printf '%s\n' 'DELEGATE_NO_SKILLS=1' 'DELEGATE_STRICT_MCP=1' > "$USER_CFG"
 assert_eq "no-skills override" "DELEGATE_NO_SKILLS=1" "$(exported DELEGATE_NO_SKILLS)"
 assert_eq "strict-mcp override" "DELEGATE_STRICT_MCP=1" "$(exported DELEGATE_STRICT_MCP)"
 
+it "exposes empty per-role effort overrides by default"
+: > "$USER_CFG"
+out="$(bash "$LOADER" --json --dir "$FAKE_HOME")"
+for role in SCOUT FAST CODER HEAVY ARCHITECT; do
+  assert_contains "$role effort defaults to unset" "\"DELEGATE_ROLE_${role}_EFFORT\": \"\"" "$out"
+done
+
+it "reads per-role effort overrides from the user config"
+printf '%s\n' 'DELEGATE_ROLE_SCOUT_EFFORT=low' 'DELEGATE_ROLE_CODER_EFFORT=xhigh' > "$USER_CFG"
+assert_eq "scout effort override" "DELEGATE_ROLE_SCOUT_EFFORT=low" "$(exported DELEGATE_ROLE_SCOUT_EFFORT)"
+assert_eq "coder effort override" "DELEGATE_ROLE_CODER_EFFORT=xhigh" "$(exported DELEGATE_ROLE_CODER_EFFORT)"
+
+it "lets the project config override a user-level role effort"
+printf '%s\n' 'DELEGATE_ROLE_CODER_EFFORT=low' > "$USER_CFG"
+mkdir -p "$FAKE_HOME/.agents/delegation"
+printf '%s\n' 'DELEGATE_ROLE_CODER_EFFORT=max' > "$FAKE_HOME/.agents/delegation/config.env"
+assert_eq "project role effort wins" "DELEGATE_ROLE_CODER_EFFORT=max" "$(exported DELEGATE_ROLE_CODER_EFFORT)"
+rm -rf "$FAKE_HOME/.agents"
+
+it "shows the effective role effort override with its source in the human-readable config"
+printf '%s\n' 'DELEGATE_ROLE_SCOUT_EFFORT=low' > "$USER_CFG"
+out="$(bash "$LOADER" --show --dir "$FAKE_HOME")"
+assert_contains "show names the scout effort and source" "effort=low [user]" "$out"
+
 finish

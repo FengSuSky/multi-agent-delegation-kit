@@ -30,7 +30,8 @@ Options:
                          new commits; clean it up by hand with `git worktree remove <path>`
   --worktree-name <name> Name of the --worktree lane (default: an auto-generated one)
   --test-cmd <cmd>       Test command prefixes Claude Code may run, comma-separated (default: from config or python3)
-  --effort <level>       Claude Code reasoning effort: low|medium|high|xhigh|max (default: from config or high)
+  --effort <level>       Claude Code reasoning effort: low|medium|high|xhigh|max (default:
+                         DELEGATE_ROLE_<ROLE>_EFFORT, else DELEGATE_DEFAULT_EFFORT or high)
   --max-budget <usd>     Claude Code max budget in USD; 'none' or '0' disables the cap (default: from config or 1.00)
   --timeout <dur>        AGY print timeout (default: from config or 300s)
   --resume <session_id>  Resume an existing session/conversation ID to reuse context & cache
@@ -76,6 +77,7 @@ BRIEF_FILE=""
 OUT_FILE=""
 CLI_TEST_CMD=""
 CLI_EFFORT=""
+EFFORT=""
 CLI_MAX_BUDGET=""
 CLI_TIMEOUT=""
 RESUME_ID=""
@@ -92,6 +94,7 @@ RESOLVE_ONLY="0"
 PROGRESS_OUT=""
 WORKTREE="0"
 WORKTREE_NAME=""
+WORKTREE_NAME_SET="0"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -99,7 +102,7 @@ while [[ $# -gt 0 ]]; do
     --preset) PRESET="$2"; shift 2 ;;
     --dir) WORKDIR="$2"; shift 2 ;;
     --worktree) WORKTREE="1"; shift 1 ;;
-    --worktree-name) WORKTREE_NAME="$2"; shift 2 ;;
+    --worktree-name) WORKTREE_NAME="$2"; WORKTREE_NAME_SET="1"; shift 2 ;;
     --brief) BRIEF_FILE="$2"; shift 2 ;;
     --out) OUT_FILE="$2"; shift 2 ;;
     --test-cmd) CLI_TEST_CMD="$2"; shift 2 ;;
@@ -129,9 +132,11 @@ if [[ "$WORKTREE" != "1" && -n "$WORKTREE_NAME" ]]; then
   echo "Error: --worktree-name requires --worktree." >&2
   exit 2
 fi
-if [[ -n "$WORKTREE_NAME" && ( "$WORKTREE_NAME" == -* || "$WORKTREE_NAME" == */* ) ]]; then
-  echo "Error: --worktree-name must be a single path segment, got: '$WORKTREE_NAME'." >&2
-  exit 2
+if [[ "$WORKTREE_NAME_SET" == "1" ]]; then
+  if [[ "$WORKTREE_NAME" == "." || "$WORKTREE_NAME" == ".." || ! "$WORKTREE_NAME" =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]]; then
+    echo "Error: --worktree-name must be a single path segment, got: '$WORKTREE_NAME'." >&2
+    exit 2
+  fi
 fi
 
 if [[ "$SHOW_CONFIG" == "1" ]]; then
@@ -255,7 +260,6 @@ if [[ -f "$LOAD_CONFIG" ]]; then
 fi
 
 TEST_CMD="${CLI_TEST_CMD:-${DELEGATE_DEFAULT_TEST_CMD:-python3}}"
-EFFORT="${CLI_EFFORT:-${DELEGATE_DEFAULT_EFFORT:-high}}"
 TIMEOUT="${CLI_TIMEOUT:-${DELEGATE_DEFAULT_TIMEOUT:-300s}}"
 PREFLIGHT_TIMEOUT="${DELEGATE_PREFLIGHT_TIMEOUT:-5}"
 PROXY_ENSURE_CMD="${DELEGATE_PROXY_ENSURE_CMD:-}"
@@ -358,6 +362,31 @@ split_csv() { # <csv> -> SPLIT_ITEMS holding the trimmed, non-empty entries
   return 0
 }
 
+VALID_EFFORTS="low,medium,high,xhigh,max"
+
+# CLI --effort > DELEGATE_ROLE_<TARGET>_EFFORT > DELEGATE_DEFAULT_EFFORT > high. The config layers
+# are already merged (project over user), so the first non-empty value wins; resolving per target
+# keeps a fallback hop on the effort configured for the role it actually tries.
+resolve_effort() { # <target> -> EFFORT
+  local target="$1" upper var role_effort=""
+  if [[ -n "$CLI_EFFORT" ]]; then
+    EFFORT="$CLI_EFFORT"
+  else
+    case "$target" in
+      scout|fast|coder|heavy|architect)
+        upper="$(printf '%s' "$target" | tr '[:lower:]' '[:upper:]')"
+        var="DELEGATE_ROLE_${upper}_EFFORT"
+        role_effort="${!var:-}"
+        ;;
+    esac
+    EFFORT="${role_effort:-${DELEGATE_DEFAULT_EFFORT:-high}}"
+  fi
+  if ! in_csv "$EFFORT" "$VALID_EFFORTS"; then
+    echo "Error: invalid effort '${EFFORT}' for --effort / DELEGATE_ROLE_<ROLE>_EFFORT / DELEGATE_DEFAULT_EFFORT (expected low|medium|high|xhigh|max)." >&2
+    exit 2
+  fi
+}
+
 # Resolve a role or legacy preset into:
 # RES_HARNESS, RES_MODEL, RES_MODE (default|plan), RES_BASE_URL, RES_API_KEY_ENV
 resolve_target() {
@@ -455,6 +484,8 @@ if [[ "${ENABLED[0]}" != "$TARGET" ]]; then
   SESSION_ID=""
 fi
 resolve_target "$TARGET"
+
+resolve_effort "$TARGET"
 
 if [[ "$RESOLVE_ONLY" == "1" ]]; then
   python3 -I - "$TARGET" "$ROUTED_FROM" "$RES_HARNESS" "$RES_MODEL" "$RES_MODE" "$RES_BASE_URL" "$RES_API_KEY_ENV" "$FALLBACK" "$TEST_CMD" "$EFFORT" "$MAX_BUDGET" "$TIMEOUT" <<'PY'
@@ -1037,6 +1068,7 @@ LAST_RC=0
 SUCCEEDED=0
 for candidate in "${ENABLED[@]}"; do
   resolve_target "$candidate"
+  resolve_effort "$candidate"
   # A chain may name one channel twice (a role and its legacy preset): never pay for it twice.
   if printf '%s\n' ${TRIED_CHANNELS[@]+"${TRIED_CHANNELS[@]}"} | grep -q -x -- "${RES_HARNESS}:${RES_MODEL}"; then
     echo "[FALLBACK] Skipping '${candidate}': ${RES_HARNESS}:${RES_MODEL} was already tried." >&2

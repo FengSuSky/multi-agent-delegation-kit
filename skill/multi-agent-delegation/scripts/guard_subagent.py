@@ -24,6 +24,7 @@ call fail, and this hook must never widen permissions by accident.
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -40,9 +41,13 @@ WORKER_AGENTS = ("", "self")
 VALUE_OPTIONS = {
     "--role", "--preset", "--dir", "--brief", "--out",
     "--effort", "--max-budget", "--timeout", "--resume", "--session-id",
-    "--fallback", "--progress",
+    "--fallback", "--progress", "--worktree-name",
 }
-FLAG_OPTIONS = {"--keep-session", "--resolve-only", "--no-skills", "--strict-mcp"}
+FLAG_OPTIONS = {"--keep-session", "--resolve-only", "--no-skills", "--strict-mcp", "--worktree"}
+# A worktree lane name becomes one directory under the temp worktree root, so it must stay a
+# single safe segment: no separators, no `.`/`..`, no leading dash, no odd characters. This is
+# the same rule run_delegate.sh enforces before creating the lane.
+WORKTREE_NAME_RE = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]*")
 ROLE_VALUES = {
     "scout", "fast", "coder", "heavy", "architect",
     "hydrogen-low", "hydrogen", "glm", "glm-opus", "sonnet-agy", "sonnet-cursor", "opus-plan",
@@ -223,12 +228,19 @@ def is_canonical_delegation(command, settings, cwd, workspace_paths, home, artif
     while index < len(tokens):
         flag = tokens[index]
         if flag in FLAG_OPTIONS:
+            if flag in options:
+                return None
             options[flag] = True
             index += 1
         elif flag in VALUE_OPTIONS and index + 1 < len(tokens) and flag not in options:
             options[flag] = tokens[index + 1]
             index += 2
         else:
+            return None
+
+    if "--worktree-name" in options:
+        name = options["--worktree-name"]
+        if "--worktree" not in options or name in (".", "..") or not WORKTREE_NAME_RE.fullmatch(name):
             return None
 
     dir_roots = workspace_roots(settings, cwd, workspace_paths, home)

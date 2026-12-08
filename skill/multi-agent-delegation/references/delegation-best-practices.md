@@ -30,7 +30,8 @@
   delegate --role coder --brief .runtime/lane-b.md --out .runtime/lane-b.json --worktree --worktree-name lane-b &
   wait
   ```
-- 两个已知边界：守卫 Hook 的免弹窗白名单（`DELEGATE_AUTO_ALLOW_DELEGATE=1`）暂未收录 `--worktree` 选项，带该选项的命令回退 AGY 默认权限确认；`agy` Harness 要求 cwd 在 `$HOME` 内，`TMPDIR` 在 `$HOME` 外时 `--worktree` + `agy` 组合会被拒绝——并行走道面向 `coder`（Claude Code）等通道。
+- 守卫 Hook 的免弹窗白名单（`DELEGATE_AUTO_ALLOW_DELEGATE=1`）已收录 `--worktree` / `--worktree-name`：名称须为单段安全名（与脚本一致，拒绝 `../x`、`a/b`、`.`、`..` 及非法字符），且 `--worktree-name` 必须与 `--worktree` 同用，否则回退 AGY 默认权限确认。
+- 另一个已知边界：`agy` Harness 要求 cwd 在 `$HOME` 内，`TMPDIR` 在 `$HOME` 外时 `--worktree` + `agy` 组合会被拒绝——并行走道面向 `coder`（Claude Code）等通道。
 
 ### Claude Code (`claude`)
 - **推荐非交互命令**（安全自验）：
@@ -45,6 +46,7 @@
 - **预分配会话 ID**：`--session-id <uuid>`（脚本同名选项，Claude Code 要求合法 UUID）让会话落盘并带已知 ID，超时被杀后直接 `--resume <同一 uuid>` 续跑，不必从上一轮输出里抠 `session_id`。与 `--resume` 同传时以 `--resume` 为准；回退通道永远开新会话，不占用这个 ID。
 - **非交互派发协议**：脚本默认经 `--append-system-prompt` 注入一段约束——不提澄清问题、取最安全假设并声明、工具被拒先做完其他再汇报、末行 `STATUS: done|partial|blocked`。主会话按末行判定：`done` 走验收，`partial` 看剩余项再派，`blocked` 先看 `attempts[].reason` / 工具拒绝。`--no-dispatch-protocol` 或环境变量 `DELEGATE_DISPATCH_PROTOCOL=0` 关闭；协议只注入 Claude Code，派给 AGY / Cursor 时要在简报「完成后」里自己写明末行 STATUS。
 - **启动裁剪**：`--no-skills` → `--disable-slash-commands`（不加载 skills 与命令）；`--strict-mcp` → `--strict-mcp-config`（不带 `--mcp-config` 时即完全不连 MCP，省掉启动时逐个连接与超时）。两者只对 Claude Code 生效，默认都不开；在 `config.env` 写 `DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1` 可让每次调用默认生效，不必在命令行重复传参。
+- **按角色覆写 effort**：`config.env` 可用 `DELEGATE_ROLE_<ROLE>_EFFORT`（`SCOUT` / `FAST` / `CODER` / `HEAVY` / `ARCHITECT`）为不同角色指定 `--effort`（`low|medium|high|xhigh|max`），例如 `DELEGATE_ROLE_SCOUT_EFFORT=low`；未设置时回退 `DELEGATE_DEFAULT_EFFORT`（默认 `high`）。优先级：CLI `--effort` > 项目级角色值 > 用户级角色值 > 项目级默认 > 用户级默认 > `high`；`--fallback` 降级时按当前尝试的角色重新解析，`--resolve-only` / `--show-config` 可查看生效值。
 - **`--output-format json` 只在结束时输出**：运行几十分钟的编码任务，输出文件一直是 0 字节。脚本改用 `--output-format stream-json --verbose`（`-p` 下必须带 `--verbose`，否则直接报错退出）把事件流写到 `<out>.events.jsonl`，运行期间打印进度心跳，结束后再从事件流里取出 `result` 写入输出文件。
 - **从 AGY 会话里调用会继承代理**：AGY 的包装函数把 `HTTP(S)_PROXY` 指向自己的隧道，`claude` 子进程原样继承；隧道一断，claude 会对着一个没人监听的本机端口重试几分钟才报 `ECONNREFUSED`。脚本现在先探测端点，代理不通就自动改直连。
 

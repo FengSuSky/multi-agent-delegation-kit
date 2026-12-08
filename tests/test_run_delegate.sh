@@ -591,6 +591,66 @@ assert_eq "exit status" "0" "$RUN_RC"
 assert_contains "claude is launched" "--model" "$(claude_argv)"
 assert_contains "the project config of the current directory is applied" "Bash(currentdircheck:*)" "$(claude_argv)"
 
+echo "per-role effort"
+effort_value_passed_to_claude() { flag_value_passed_to_claude --effort; }
+
+it "passes a role-level effort override to Claude Code"
+printf '%s\n' 'DELEGATE_ROLE_CODER_EFFORT=low' | write_user_config
+run_delegate --role coder --fallback none
+assert_eq "exit status" "0" "$RUN_RC"
+assert_eq "claude gets the coder role effort" "low" "$(effort_value_passed_to_claude)"
+
+it "lets --effort win over a role-level override"
+printf '%s\n' 'DELEGATE_ROLE_CODER_EFFORT=low' | write_user_config
+run_delegate --role coder --fallback none --effort medium
+assert_eq "claude gets the command-line effort" "medium" "$(effort_value_passed_to_claude)"
+
+it "falls back to DELEGATE_DEFAULT_EFFORT when the role has no override"
+printf '%s\n' 'DELEGATE_DEFAULT_EFFORT=medium' | write_user_config
+run_delegate --role coder --fallback none
+assert_eq "claude gets the default effort" "medium" "$(effort_value_passed_to_claude)"
+
+it "lets a project role effort override the user role effort"
+printf '%s\n' 'DELEGATE_ROLE_CODER_EFFORT=low' | write_user_config
+mkdir -p "${WORK}/.agents/delegation"
+printf '%s\n' 'DELEGATE_ROLE_CODER_EFFORT=max' > "${WORK}/.agents/delegation/config.env"
+run_delegate --role coder --fallback none
+rm -rf "${WORK}/.agents"
+assert_eq "claude gets the project role effort" "max" "$(effort_value_passed_to_claude)"
+
+it "resolves the effort for the target role in --resolve-only"
+printf '%s\n' 'DELEGATE_ROLE_HEAVY_EFFORT=xhigh' | write_user_config
+resolved="$(bash "$DELEGATE" --role heavy --resolve-only --dir "$WORK")"
+assert_contains "resolve-only reports the role effort" '"effort": "xhigh"' "$resolved"
+
+it "re-resolves the effort for the role a fallback actually tries"
+printf '%s\n' 'DELEGATE_ROLE_CODER_EFFORT=low' 'DELEGATE_DEFAULT_EFFORT=medium' | write_user_config
+export STUB_AGY_FAIL_CALLS=1
+run_delegate --role fast --fallback coder
+unset STUB_AGY_FAIL_CALLS
+assert_eq "exit status" "0" "$RUN_RC"
+assert_contains "the fallback hop is reported" "Retrying with 'coder'" "$(run_log)"
+assert_eq "claude gets the fallback role's effort" "low" "$(effort_value_passed_to_claude)"
+
+it "shows role-level effort overrides through --show-config"
+printf '%s\n' 'DELEGATE_ROLE_CODER_EFFORT=low' | write_user_config
+shown="$(bash "$DELEGATE" --show-config --dir "$WORK")"
+assert_contains "show-config prints the coder effort and source" "effort=low [user]" "$shown"
+
+it "rejects an invalid role-level effort"
+printf '%s\n' 'DELEGATE_ROLE_CODER_EFFORT=ultra' | write_user_config
+run_delegate --role coder --fallback none
+assert_eq "exit status" "2" "$RUN_RC"
+assert_contains "the error names the effort settings" "invalid effort" "$(run_log)"
+assert_eq "claude is never launched" "" "$(claude_argv)"
+
+it "rejects an invalid command-line effort"
+: > "$USER_CFG_FILE"
+run_delegate --role coder --fallback none --effort turbo
+assert_eq "exit status" "2" "$RUN_RC"
+assert_contains "the error names the accepted values" "low|medium|high|xhigh|max" "$(run_log)"
+assert_eq "claude is never launched" "" "$(claude_argv)"
+
 echo "worktree isolation"
 WT_BASE="${TMPDIR:-/tmp}"
 WT_BASE="${WT_BASE%/}/delegate-worktrees/repo"
@@ -616,6 +676,13 @@ run_delegate --role coder --fallback none --worktree --worktree-name "a/b"
 assert_eq "exit status" "2" "$RUN_RC"
 assert_contains "the error names the offending name" "single path segment" "$(run_log)"
 assert_eq "claude is never launched" "" "$(claude_argv)"
+
+it "rejects directory references and unsafe characters in --worktree-name"
+for name in "" "." ".." "../x" "-lane" "lane~x"; do
+  run_delegate --role coder --fallback none --worktree --worktree-name "$name"
+  assert_eq "exit status for '$name'" "2" "$RUN_RC"
+  assert_eq "claude is never launched for '$name'" "" "$(claude_argv)"
+done
 
 git -C "$WORK" -c init.defaultBranch=main init -q
 git -C "$WORK" add brief.md

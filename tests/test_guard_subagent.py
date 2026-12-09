@@ -483,7 +483,8 @@ class DelegationCommandTest(HookTestCase):
         self.assertEqual(self.run_command(self.delegation_command("--yolo")), ASK)
 
     def test_leaves_ordinary_commands_to_the_default_permission_flow_even_when_enabled(self):
-        self.configure("DELEGATE_AUTO_ALLOW_DELEGATE=1")
+        # Guard the auto-allow behavior in isolation: the main-session policy is covered separately.
+        self.configure("DELEGATE_AUTO_ALLOW_DELEGATE=1", "DELEGATE_GUARD_MAIN_SESSION=off")
         for command in (
             "ls -la",
             "npm test",
@@ -562,6 +563,285 @@ class ConfigReadCommandTest(HookTestCase):
         for command in cases:
             with self.subTest(command=command):
                 self.assertEqual(self.run_command(command), ASK)
+
+
+class MainSessionCommandGuardTest(HookTestCase):
+    def test_denies_manual_worktree_creation(self):
+        for command in (
+            "git worktree add .trees/lane-a",
+            "git -C . worktree add ../lane-a HEAD",
+        ):
+            with self.subTest(command=command):
+                out = self.run_command(command)
+                self.assertEqual(out["decision"], "deny")
+                self.assertIn("delegate --role coder --worktree", out["reason"])
+                self.assertIn("# [allow-direct]", out["reason"])
+
+    def test_denies_full_package_test_commands(self):
+        for command in (
+            "npm test",
+            "npm t",
+            "npm run test",
+            "npm run test:all",
+            "npm run eval:cascade",
+            "npm run bench:mqtt-jitter",
+            "npm --prefix ./web run test",
+            "npm run test -- --runInBand",
+            "pnpm test",
+            "yarn run eval",
+            "bun run bench",
+        ):
+            with self.subTest(command=command):
+                out = self.run_command(command)
+                self.assertEqual(out["decision"], "deny")
+                self.assertIn("delegate --role coder", out["reason"])
+                self.assertIn("# [allow-direct]", out["reason"])
+
+    def test_denies_full_test_runners_without_a_file_target(self):
+        for command in (
+            "pytest",
+            "pytest tests/",
+            "python3 -m pytest",
+            "uv run pytest",
+            "go test ./...",
+            "go test all",
+            "cargo test",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_command(command)["decision"], "deny")
+
+    def test_denies_env_prefixed_and_chained_variants(self):
+        for command in (
+            "FOO=bar npm test",
+            "FOO=1 BAR=2 pnpm test",
+            "cd . && npm test",
+            "git status; pytest",
+            "echo start || go test ./...",
+            "cd web\nnpm run eval:cascade",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_command(command)["decision"], "deny")
+
+    def test_allows_targeted_and_ordinary_commands(self):
+        for command in (
+            "node --test test/foo.test.mjs",
+            "pytest tests/test_foo.py",
+            "python3 -m pytest tests/test_foo.py -q",
+            "uv run pytest tests/test_foo.py",
+            "go test ./pkg/foo",
+            "cargo test --test integration",
+            "git status",
+            "git diff",
+            "git worktree list",
+            "ls -la",
+            'echo "npm test"',
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_command(command), ASK)
+
+    def test_allow_direct_escape_hatch_waves_commands_through(self):
+        for command in (
+            "npm test  # [allow-direct]",
+            "DELEGATE_ALLOW_DIRECT=1 npm test",
+            "git worktree add .trees/lane-a  # [allow-direct]",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_command(command), ASK)
+
+    def test_guard_off_disables_the_main_session_policy(self):
+        self.configure("DELEGATE_GUARD_MAIN_SESSION=off")
+        for command in ("npm test", "git worktree add .trees/lane-a"):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_command(command), ASK)
+
+    def test_leaves_canonical_delegation_auto_allow_untouched(self):
+        self.configure("DELEGATE_AUTO_ALLOW_DELEGATE=1")
+        self.assertEqual(self.run_command(self.delegation_command()), AUTO_ALLOW)
+
+    def test_leaves_config_reads_untouched(self):
+        command = "bash ~/.agents/skills/multi-agent-delegation/scripts/load_config.sh --show"
+        self.assertEqual(self.run_command(command), ASK)
+
+
+class PreInvocationDriftGuardTest(HookTestCase):
+    def setUp(self):
+        super().setUp()
+        self.transcript = self.artifact_dir / "logs" / "transcript.jsonl"
+        self.transcript.parent.mkdir(parents=True, exist_ok=True)
+        self.transcript.write_text("", encoding="utf-8")
+        self.state_path = self.artifact_dir / "scratch" / ".delegation_guard_state.json"
+        self.conversation_id = "a86eaacc-3e1c-4a75-af41-e3da91aa1767"
+
+    def write_steps(self, steps):
+        self.transcript.write_text(
+            "\n".join(json.dumps(step) for step in steps) + "\n", encoding="utf-8"
+        )
+
+    def planner(self, calls=None, input_tokens=None, cache_read_tokens=None):
+        step = {"type": "PLANNER_RESPONSE", "tool_calls": calls or []}
+        if input_tokens is not None:
+            step["input_tokens"] = input_tokens
+        if cache_read_tokens is not None:
+            step["cache_read_tokens"] = cache_read_tokens
+        return step
+
+    def read_step(self):
+        return self.planner([{"name": "read_file", "args": {"Path": "src/a.py"}}])
+
+    def delegation_step(self, name="run_command"):
+        if name == "invoke_subagent":
+            call = {"name": "invoke_subagent", "args": {"TypeName": "research", "Model": "flash_lite"}}
+        else:
+            call = {
+                "name": "run_command",
+                "args": {"CommandLine": '"delegate --role coder --brief b.md --out o.json"'},
+            }
+        return self.planner([call])
+
+    def pre_invocation(self, **overrides):
+        payload = {
+            "conversationId": self.conversation_id,
+            "workspacePaths": [str(self.workspace)],
+            "transcriptPath": str(self.transcript),
+            "artifactDirectoryPath": str(self.artifact_dir),
+            "modelName": "gemini-4-neon",
+            "hookEventName": "PreInvocation",
+            "cwd": str(self.workspace),
+        }
+        payload.update(overrides)
+        env = dict(os.environ, HOME=str(self.home), XDG_CONFIG_HOME=str(self.home / ".config"))
+        result = subprocess.run(
+            [sys.executable, "-I", str(self.hook_script)],
+            input=json.dumps(payload), capture_output=True, text=True, env=env, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    @staticmethod
+    def notice(out):
+        return out["injectSteps"][0]["systemMessage"]["systemMessage"]
+
+    def test_stays_silent_below_the_read_threshold(self):
+        self.write_steps([self.read_step() for _ in range(3)])
+        self.assertEqual(self.pre_invocation(), {})
+
+    def test_injects_a_nudge_after_four_direct_reads(self):
+        self.write_steps([self.read_step() for _ in range(4)])
+        out = self.pre_invocation()
+        self.assertIn("injectSteps", out)
+        self.assertEqual(out["terminationBehavior"], "")
+        message = self.notice(out)
+        self.assertIn("read_file", message)
+        self.assertIn("scout", message)
+        self.assertIn("coder", message)
+        self.assertTrue(self.state_path.is_file())
+
+    def test_debounces_the_read_nudge_per_conversation(self):
+        self.write_steps([self.read_step() for _ in range(4)])
+        self.assertIn("injectSteps", self.pre_invocation())
+        self.assertEqual(self.pre_invocation(), {})
+
+    def test_debounce_state_is_keyed_by_conversation(self):
+        self.write_steps([self.read_step() for _ in range(4)])
+        self.assertIn("injectSteps", self.pre_invocation())
+        self.assertEqual(self.pre_invocation(), {})
+        self.assertIn("injectSteps", self.pre_invocation(conversationId="another-conversation"))
+
+    def test_delegate_step_resets_the_read_streak(self):
+        self.write_steps([self.read_step() for _ in range(4)])
+        self.assertIn("injectSteps", self.pre_invocation())
+        self.write_steps(
+            [self.read_step() for _ in range(4)]
+            + [self.delegation_step()]
+            + [self.read_step() for _ in range(4)]
+        )
+        self.assertIn("injectSteps", self.pre_invocation())
+
+    def test_research_subagent_step_also_resets_the_read_streak(self):
+        self.write_steps([self.read_step() for _ in range(4)])
+        self.assertIn("injectSteps", self.pre_invocation())
+        self.write_steps(
+            [self.read_step() for _ in range(4)]
+            + [self.delegation_step("invoke_subagent")]
+            + [self.read_step() for _ in range(4)]
+        )
+        self.assertIn("injectSteps", self.pre_invocation())
+
+    def test_clears_the_fired_flag_when_a_delegate_step_follows_reads(self):
+        self.write_steps([self.read_step() for _ in range(4)])
+        self.assertIn("injectSteps", self.pre_invocation())
+        self.write_steps([self.read_step() for _ in range(4)] + [self.delegation_step()])
+        self.assertEqual(self.pre_invocation(), {})
+        state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertFalse(state[self.conversation_id]["read_nudge_fired"])
+
+    def test_counts_read_file_calls_with_json_string_arguments(self):
+        calls = [
+            {"name": "read_file", "args": json.dumps({"Path": "x.py"})} for _ in range(4)
+        ]
+        self.write_steps([self.planner(calls)])
+        self.assertIn("injectSteps", self.pre_invocation())
+
+    def test_fires_once_at_the_first_token_tier(self):
+        self.write_steps([self.planner(input_tokens=90000, cache_read_tokens=40000)])
+        out = self.pre_invocation()
+        self.assertIn("injectSteps", out)
+        self.assertIn("130k", self.notice(out))
+        self.assertEqual(self.pre_invocation(), {})
+
+    def test_fires_again_when_context_crosses_the_next_tier(self):
+        self.write_steps([self.planner(input_tokens=120000)])
+        self.assertIn("120k", self.notice(self.pre_invocation()))
+        self.write_steps([self.planner(input_tokens=200000)])
+        self.assertIn("200k", self.notice(self.pre_invocation()))
+        self.assertEqual(self.pre_invocation(), {})
+
+    def test_zero_read_threshold_disables_the_read_nudge(self):
+        self.configure("DELEGATE_GUARD_READ_THRESHOLD=0")
+        self.write_steps([self.read_step() for _ in range(6)])
+        self.assertEqual(self.pre_invocation(), {})
+
+    def test_zero_token_tiers_disable_the_token_nudge(self):
+        self.configure("DELEGATE_GUARD_TOKEN_TIERS=0")
+        self.write_steps([self.planner(input_tokens=500000)])
+        self.assertEqual(self.pre_invocation(), {})
+
+    def test_empty_token_tiers_disable_the_token_nudge(self):
+        self.configure("DELEGATE_GUARD_TOKEN_TIERS=")
+        self.write_steps([self.planner(input_tokens=500000)])
+        self.assertEqual(self.pre_invocation(), {})
+
+    def test_fails_open_when_the_transcript_is_missing(self):
+        out = self.pre_invocation(transcriptPath=str(self.artifact_dir / "logs" / "missing.jsonl"))
+        self.assertEqual(out, {})
+
+    def test_fails_open_without_a_transcript_path(self):
+        self.assertEqual(self.pre_invocation(transcriptPath=""), {})
+
+    def test_fails_open_on_a_corrupt_transcript(self):
+        self.transcript.write_text("not json\n{\"broken\":\n", encoding="utf-8")
+        self.assertEqual(self.pre_invocation(), {})
+
+    def test_ignores_malformed_lines_and_still_counts_valid_steps(self):
+        lines = ["not json"] + [json.dumps(self.read_step()) for _ in range(4)]
+        self.transcript.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        self.assertIn("injectSteps", self.pre_invocation())
+
+    def test_handles_a_corrupt_state_file_gracefully(self):
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.state_path.write_text("{not json", encoding="utf-8")
+        self.write_steps([self.read_step() for _ in range(4)])
+        self.assertIn("injectSteps", self.pre_invocation())
+
+
+class HooksTemplateTest(unittest.TestCase):
+    def test_registers_pre_tool_use_and_pre_invocation(self):
+        hooks = json.loads((SKILL_SRC / "hooks.json").read_text(encoding="utf-8"))
+        guard = hooks["multi-agent-delegation-guard"]
+        self.assertEqual(guard["PreToolUse"][0]["matcher"], "invoke_subagent|run_command")
+        self.assertIn("guard_subagent.py", guard["PreToolUse"][0]["hooks"][0]["command"])
+        self.assertEqual(guard["PreInvocation"][0]["type"], "command")
+        self.assertIn("guard_subagent.py", guard["PreInvocation"][0]["command"])
 
 
 class RobustnessTest(HookTestCase):

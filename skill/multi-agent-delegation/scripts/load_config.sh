@@ -209,6 +209,11 @@ DEFAULTS = {
     "DELEGATE_INHERIT_SUBAGENT": "rewrite",
     "DELEGATE_INHERIT_REWRITE_MODEL": "flash",
     "DELEGATE_AUTO_ALLOW_DELEGATE": "0",
+    # Main-session guard: deny manual `git worktree add` and bare full test/eval/bench runs.
+    # PreInvocation nudges after N direct read_file calls and at each token tier (0/empty disables).
+    "DELEGATE_GUARD_MAIN_SESSION": "deny",
+    "DELEGATE_GUARD_READ_THRESHOLD": "4",
+    "DELEGATE_GUARD_TOKEN_TIERS": "120000,200000",
     "DELEGATE_SCRATCH_DIR": str(home / "work" / "agy-scratch"),
     "DELEGATE_DISABLED_HARNESSES": "",
     "DELEGATE_DISABLED_PRESETS": "",
@@ -361,6 +366,9 @@ for k in [
     "DELEGATE_INHERIT_SUBAGENT",
     "DELEGATE_INHERIT_REWRITE_MODEL",
     "DELEGATE_AUTO_ALLOW_DELEGATE",
+    "DELEGATE_GUARD_MAIN_SESSION",
+    "DELEGATE_GUARD_READ_THRESHOLD",
+    "DELEGATE_GUARD_TOKEN_TIERS",
     "DELEGATE_SCRATCH_DIR",
     "DELEGATE_DISABLED_HARNESSES",
     "DELEGATE_DISABLED_PRESETS",

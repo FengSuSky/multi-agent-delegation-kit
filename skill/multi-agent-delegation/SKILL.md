@@ -51,6 +51,9 @@ description: >-
   - `Model="inherit"`（让子代理跑在主模型上）默认被**自动改写**为 `flash`（`DELEGATE_INHERIT_SUBAGENT=rewrite`）；`allow` 关闭。Prompt 里带 `[allow-inherit]` 可放行。
   - `deny` 用来把写码任务逼到 coder 通道：`self` 子代理**不论 `Model`**（`flash` / `flash_lite` 也算）连同所有 `inherit` / `pro` 调用一律拦截，只有只读的 `research` 子代理还能跑在 `flash` / `flash_lite` 上。只按 `Model` 拦不住——实测把 `inherit` 改写成 `flash` 之后，主会话会把多文件编码任务直接写成 `Model="flash"` 派出去。
   - `DELEGATE_AUTO_ALLOW_DELEGATE=1` 时，规范形式的 `run_delegate.sh` 与 `delegate` 短命令（含 `~/.local/bin/delegate`、省略 `--dir` 默认当前目录、`--no-skills` / `--strict-mcp` / `--session-id` / `--worktree` / `--worktree-name` / `--skip-worktree-setup`）不再弹权限、不再被沙箱拦截（默认关闭，授权范围见第 5 节）。
+  - `DELEGATE_GUARD_MAIN_SESSION`（默认 `deny`）：非委派命令里，主会话手动 `git worktree add` 与裸跑全量测试/评测（`npm test`、`npm run test*|eval*|bench*`、`pnpm|yarn|bun` 同类命令、无 `.py` 目标的 `pytest`、`go test ./...|all`、无 `--test` 的 `cargo test`）一律拦截并提示改走 coder 通道；命令按 `&&` / `||` / `;` / `|` / 换行切段逐段判断，环境变量前缀与引号已处理；命令里带 `# [allow-direct]` 或 `DELEGATE_ALLOW_DIRECT=1` 可放行，设 `off` 关闭。
+  - `DELEGATE_GUARD_READ_THRESHOLD`（默认 `4`）：注册在 `PreInvocation` 上，同一会话连续直接 `read_file` 达到 N 次且期间没有委派时注入一次中文提醒，`0` 关闭；遇到 `delegate` / `invoke_subagent` 步骤会重置 streak。
+  - `DELEGATE_GUARD_TOKEN_TIERS`（默认 `120000,200000`）：`PreInvocation` 在上下文 token 首次越过各档位时注入一次防膨胀提醒（把读取与跑测下沉给 `scout` / `coder`，考虑里程碑交接或 `/compact`）；空值或 `0` 关闭。Nudge 状态按 `conversationId` 去抖，落盘于 `<artifactDirectoryPath>/scratch/.delegation_guard_state.json`。
 
 ---
 

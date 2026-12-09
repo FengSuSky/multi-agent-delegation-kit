@@ -12,6 +12,13 @@
           }
         ]
       }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ~/.agents/skills/multi-agent-delegation/scripts/guard_subagent.py",
+        "timeout": 5
+      }
     ]
   }
 }

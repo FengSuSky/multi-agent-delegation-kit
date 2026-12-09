@@ -767,13 +767,21 @@ class PreInvocationDriftGuardTest(HookTestCase):
         )
         self.assertIn("injectSteps", self.pre_invocation())
 
-    def test_clears_the_fired_flag_when_a_delegate_step_follows_reads(self):
+    def test_debounces_read_nudge_even_after_an_earlier_delegation(self):
+        # Regression: replaying an older delegation step must not wipe the current streak's debounce.
+        steps = [self.delegation_step()] + [self.read_step() for _ in range(4)]
+        self.write_steps(steps)
+        self.assertIn("injectSteps", self.pre_invocation())
+        self.write_steps(steps + [self.read_step()])
+        self.assertEqual(self.pre_invocation(), {})
+
+    def test_delegation_step_advances_streak_anchor_without_nudge(self):
         self.write_steps([self.read_step() for _ in range(4)])
         self.assertIn("injectSteps", self.pre_invocation())
         self.write_steps([self.read_step() for _ in range(4)] + [self.delegation_step()])
         self.assertEqual(self.pre_invocation(), {})
         state = json.loads(self.state_path.read_text(encoding="utf-8"))
-        self.assertFalse(state[self.conversation_id]["read_nudge_fired"])
+        self.assertEqual(state[self.conversation_id]["read_nudge_delegation_count"], 0)
 
     def test_counts_read_file_calls_with_json_string_arguments(self):
         calls = [

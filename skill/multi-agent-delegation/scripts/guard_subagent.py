@@ -673,6 +673,7 @@ def decide_pre_invocation(payload):
 
     latest_tokens = 0
     direct_reads = 0
+    delegation_count = 0
     for raw_line in lines:
         line = raw_line.strip()
         if not line:
@@ -693,19 +694,18 @@ def decide_pre_invocation(payload):
                 continue
             if _is_delegation_call(call):
                 direct_reads = 0
-                if conversation_state.get("read_nudge_fired"):
-                    conversation_state["read_nudge_fired"] = False
-                    dirty = True
+                delegation_count += 1
             elif call.get("name") == "read_file":
                 direct_reads += 1
 
     notices = []
-    if direct_reads == 0 and conversation_state.get("read_nudge_fired"):
-        conversation_state["read_nudge_fired"] = False
-        dirty = True
-    if threshold > 0 and direct_reads >= threshold and not conversation_state.get("read_nudge_fired"):
+    if (
+        threshold > 0
+        and direct_reads >= threshold
+        and conversation_state.get("read_nudge_delegation_count") != delegation_count
+    ):
         notices.append(read_nudge(direct_reads))
-        conversation_state["read_nudge_fired"] = True
+        conversation_state["read_nudge_delegation_count"] = delegation_count
         dirty = True
 
     reached_tier = max((tier for tier in tiers if tier <= latest_tokens), default=None)

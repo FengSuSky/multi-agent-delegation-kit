@@ -1,6 +1,6 @@
 # 多 Agent 异构协作：架构原理、实测数据与最佳实践
 
-> 本文沉淀整套多 Agent 分层协作的底层逻辑、实测对照数据、CLI 进阶参数踩坑，以及 Google Antigravity (`agy`) / Claude Code / Cursor 的协同边界。
+> 本文沉淀整套多 Agent 分层协作的底层逻辑、实测对照数据、CLI 进阶参数踩坑，以及 Google Antigravity (`agy`) / Claude Code / Cursor / OpenAI Codex CLI 的协同边界。
 
 ---
 
@@ -25,7 +25,7 @@
 | 层级与角色 | 日常主力（高性价比） | 稀缺王牌（按需升级） | 适用任务 | 自验能力 |
 | :--- | :--- | :--- | :--- | :--- |
 | **L0 主会话 / 架构师** | **AGY `gemini-4-neon-medium`** | **AGY/Cursor `claude-opus-5-5-medium`**（Neon 提炼上下文后联合决策） | 需求澄清、任务拆解、简报撰写、Diff 验收、复杂权衡 | 全放行 |
-| **L1 攻坚实现** | **Claude Code `glm-5.3-flash[1m]`**（复杂可切 `glm-5.4[1m]`） | **Cursor/AGY `claude-sonnet-5-5-medium`**（2–3 轮熔断兜底） | 多文件实现、带测试闭环的 Bug 修复、长程写码 | Claude Code 精确白名单自验 |
+| **L1 攻坚实现** | **Claude Code `glm-5.3-flash[1m]`**（复杂可切 `glm-5.4[1m]`） | **Cursor/AGY `claude-sonnet-5-5-medium` / Codex `gpt-6.3-astra`**（2–3 轮熔断兜底） | 多文件实现、带测试闭环的 Bug 修复、长程写码 | Claude Code 精确白名单自验 / Codex 沙箱与 JSONL 进度 |
 | **L2 快速外勤 / 批处理** | **AGY `gemini-4-hydrogen-{low,medium}`**（或 AGY 内置 `invoke_subagent` `flash`） | — | 仓库检索、摘要、结构化抽取（`--json-schema`）、细微杂活、补单测、中小型确定性改动 | 全放行 |
 | **L3 异构互审** | 跨模型家族互审（GLM→Neon；Hydrogen/Neon→GLM/Sonnet） | `opus-5-5` / *(其他异构模型按额度启用)* | 关键 PR 安全与边界审计、设计方案挑刺 | 只读审查 |
 
@@ -77,6 +77,12 @@
 - 默认 allowlist 限制 shell，不加 `--force` 时无法自验，简报中应写明“不要尝试运行命令，改完即交卷”，验收由主会话跑（进阶可测官方 `--auto-review` + `--sandbox enabled`）。
 - 单次有 10–60k 固定系统上下文开销，不适合琐碎问答；支持 `--mode plan` / `--mode ask`、`-w/--worktree`、`--resume <session_id>`。
 
+### 4. Codex CLI (`codex`)
+- `codex exec --json` 输出 thread/turn/item JSONL：脚本从 `final_answer` 的 `agent_message` 取结果、`turn.completed` 取 `usage`，并把 `turn.failed` / 顶层 `error` 归一为 `is_error:true`；嵌套在 `item.completed` 的 `error` 只是非致命警告。
+- 沙箱按角色自动收紧：`scout` / `architect` 用 `read-only`，其余用 `workspace-write`；`DELEGATE_CODEX_SANDBOX` 只能在这两者间覆写，脚本拒绝 `danger-full-access`，也从不使用 `--dangerously-bypass-approvals-and-sandbox`。
+- 默认 `--ephemeral` 不落会话，`--keep-session` 去掉它；`--resume <thread_id>` 走 `codex exec resume`（该子命令不支持 `-C` / `-s` / `--ephemeral`，目录靠 `cd`、沙箱经 `-c sandbox_mode="..."`）。
+- `DELEGATE_CODEX_IGNORE_USER_CONFIG=1` 跳过 `~/.codex/config.toml` 里的重型 MCP/插件，但保留 `auth.json` 登录态；`DELEGATE_ROLE_<ROLE>_EFFORT` 经 `-c model_reasoning_effort="..."` 透传，`gpt-6.3-astra` 在轻任务上用 `low` / `medium` 避坑。
+
 ---
 
 ## 五、仓库结构与一键安装
@@ -91,10 +97,12 @@ multi-agent-delegation-kit/
 ├── docs/architecture-and-benchmarks.md
 └── skill/multi-agent-delegation/
     ├── SKILL.md
-    ├── profiles/                      # agy-cursor-deepseek / agy-deepseek
+    ├── profiles/                      # agy-codex-deepseek / agy-cursor-deepseek / agy-deepseek
     ├── references/delegation-best-practices.md
     └── scripts/{run_delegate.sh,load_config.sh,guard_subagent.py}
 ```
+
+**Codex 攻坚方案一键安装**：`bash ./install.sh --profile agy-codex-deepseek --with-prompts --with-hooks`——`scout` / `fast` / `coder` 走 Claude Code，`heavy` / `architect` 绑定 `codex:gpt-6.3-astra`，Codex 侧默认跳过重型用户 MCP/插件但保留登录态。
 
 **极限省 Gemini 方案一键安装**：
 

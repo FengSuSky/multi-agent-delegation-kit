@@ -13,9 +13,9 @@ ENSURE_PID=""
 
 mkdir -p "$WORK" "$LOGS"
 printf '## 目标\ndo the thing\n' > "$BRIEF"
-cp "${KIT_DIR}/tests/stubs/claude" "${KIT_DIR}/tests/stubs/agy" "${KIT_DIR}/tests/stubs/agent" "${FAKE_HOME}/bin/"
+cp "${KIT_DIR}/tests/stubs/claude" "${KIT_DIR}/tests/stubs/agy" "${KIT_DIR}/tests/stubs/agent" "${KIT_DIR}/tests/stubs/codex" "${FAKE_HOME}/bin/"
 cp "${KIT_DIR}/tests/stubs/ensure_proxy.py" "${FAKE_HOME}/ensure_proxy.py"
-chmod +x "${FAKE_HOME}/bin/claude" "${FAKE_HOME}/bin/agy" "${FAKE_HOME}/bin/agent"
+chmod +x "${FAKE_HOME}/bin/claude" "${FAKE_HOME}/bin/agy" "${FAKE_HOME}/bin/agent" "${FAKE_HOME}/bin/codex"
 export STUB_LOG_DIR="${LOGS}"
 
 cleanup() {
@@ -31,7 +31,7 @@ run_delegate() { # <args...> -> exit status in RUN_RC (and as return value); ext
   local rc
   # Never depend on the proxy the real shell happens to export.
   [[ ${#RUN_ENV[@]} -eq 0 ]] && only_proxy_env ""
-  rm -f "${LOGS}"/claude.argv "${LOGS}"/claude.calls "${LOGS}"/claude.stdin "${LOGS}"/claude.proxyenv "${LOGS}"/agy.argv "${LOGS}"/agy.calls "${LOGS}"/agent.argv "${LOGS}"/agent.calls "${OUT}" "${WORK}"/out.failed-*.json
+  rm -f "${LOGS}"/claude.argv "${LOGS}"/claude.calls "${LOGS}"/claude.stdin "${LOGS}"/claude.proxyenv "${LOGS}"/agy.argv "${LOGS}"/agy.calls "${LOGS}"/agent.argv "${LOGS}"/agent.calls "${LOGS}"/codex.argv "${LOGS}"/codex.calls "${LOGS}"/codex.stdin "${OUT}" "${WORK}"/out.failed-*.json
   [[ -n "${KEEP_EVENTS:-}" ]] || rm -f "${OUT}.events.jsonl"
   rm -f "${OUT}.pid"
   env ${RUN_ENV[@]+"${RUN_ENV[@]}"} bash "$DELEGATE" --dir "$WORK" --brief "$BRIEF" --out "$OUT" "$@" > "${LOGS}/run.log" 2>&1
@@ -45,6 +45,7 @@ run_log() { cat "${LOGS}/run.log" 2>/dev/null; }
 claude_argv() { cat "${LOGS}/claude.argv" 2>/dev/null; }
 agy_argv() { cat "${LOGS}/agy.argv" 2>/dev/null; }
 agent_argv() { cat "${LOGS}/agent.argv" 2>/dev/null; }
+codex_argv() { cat "${LOGS}/codex.argv" 2>/dev/null; }
 
 budget_value_passed_to_claude() { # -> the value following --max-budget-usd, or empty when the flag is absent
   grep -A1 -x -- '--max-budget-usd' "${LOGS}/claude.argv" 2>/dev/null | tail -n 1
@@ -1019,5 +1020,208 @@ run_delegate --role fast --fallback none
 assert_eq "no-fallback exit status" "1" "$RUN_RC"
 assert_contains "the report reason comes from the error event" "503 service unavailable" "$(report attempts 0 reason)"
 unset STUB_AGENT_MODE
+
+echo "codex harness (exec --json, sandboxes, effort, resume)"
+
+codex_flag_value() { # <flag> -> the argument following <flag> in the last codex call
+  grep -A1 -x -- "$1" "${LOGS}/codex.argv" 2>/dev/null | tail -n 1
+}
+
+it "runs codex and normalizes its JSONL into the result contract"
+printf '%s\n' 'DELEGATE_ROLE_FAST=codex:gpt-6.3-astra' | write_user_config
+run_delegate --role fast --fallback none
+assert_eq "exit status" "0" "$RUN_RC"
+assert_eq "model passed to codex" "gpt-6.3-astra" "$(codex_flag_value -m)"
+assert_eq "workdir passed with -C" "$WORK" "$(codex_flag_value -C)"
+assert_contains "streams JSONL" "--json" "$(codex_argv)"
+assert_contains "runs outside a git checkout too" "--skip-git-repo-check" "$(codex_argv)"
+assert_contains "default effort travels as config" 'model_reasoning_effort="high"' "$(codex_argv)"
+assert_contains "no approval prompt in headless mode" 'approval_policy="never"' "$(codex_argv)"
+assert_contains "a one-off run is ephemeral" "--ephemeral" "$(codex_argv)"
+assert_eq "the final answer is the result" "done by codex" "$(json_field result "$OUT")"
+assert_eq "the thread id becomes the session id" "codex-thread-1" "$(json_field session_id "$OUT")"
+assert_contains "normalized as a success" '"is_error": false' "$(cat "$OUT")"
+assert_contains "token usage is carried through" '"usage":' "$(cat "$OUT")"
+assert_contains "events stay beside the output" '"type":"item.started"' "$(cat "${OUT}.events.jsonl")"
+assert_contains "the brief reaches codex on stdin" "do the thing" "$(cat "${LOGS}/codex.stdin")"
+
+it "reports item.started events as codex progress on the heartbeat"
+printf '%s\n' 'DELEGATE_ROLE_FAST=codex:gpt-6.3-astra' 'DELEGATE_HEARTBEAT_INTERVAL=1' | write_user_config
+export STUB_CODEX_SLEEP=3
+run_delegate --role fast --fallback none
+unset STUB_CODEX_SLEEP
+assert_eq "exit status" "0" "$RUN_RC"
+assert_match "the heartbeat parses codex item.started" '\[DELEGATE\] fast \(codex:gpt-6\.3-astra\) [0-9]+s, 1 tool call, last: command_execution ls -la' "$(run_log)"
+
+it "picks a read-only sandbox for the read-only roles and workspace-write for the rest"
+printf '%s\n' \
+  'DELEGATE_ROLE_SCOUT=codex:gpt-6.3-astra' \
+  'DELEGATE_ROLE_FAST=codex:gpt-6.3-astra' \
+  'DELEGATE_ROLE_CODER=codex:gpt-6.3-astra' \
+  'DELEGATE_ROLE_HEAVY=codex:gpt-6.3-astra' \
+  'DELEGATE_ROLE_ARCHITECT=codex:gpt-6.3-astra' | write_user_config
+for role in scout architect; do
+  run_delegate --role "$role" --fallback none
+  assert_eq "sandbox for $role" "read-only" "$(codex_flag_value -s)"
+done
+for role in fast coder heavy; do
+  run_delegate --role "$role" --fallback none
+  assert_eq "sandbox for $role" "workspace-write" "$(codex_flag_value -s)"
+done
+
+it "honors an explicit DELEGATE_CODEX_SANDBOX override and rejects unsafe values"
+printf '%s\n' 'DELEGATE_ROLE_HEAVY=codex:gpt-6.3-astra' 'DELEGATE_CODEX_SANDBOX=read-only' | write_user_config
+run_delegate --role heavy --fallback none
+assert_eq "exit status with the override" "0" "$RUN_RC"
+assert_eq "explicit sandbox wins" "read-only" "$(codex_flag_value -s)"
+printf '%s\n' 'DELEGATE_ROLE_HEAVY=codex:gpt-6.3-astra' 'DELEGATE_CODEX_SANDBOX=danger-full-access' | write_user_config
+run_delegate --role heavy --fallback none
+assert_eq "danger-full-access is rejected" "2" "$RUN_RC"
+assert_eq "codex is never launched" "" "$(codex_argv)"
+assert_contains "the error names the setting" "invalid DELEGATE_CODEX_SANDBOX" "$(run_log)"
+
+it "passes the role and command-line effort through model_reasoning_effort"
+printf '%s\n' 'DELEGATE_ROLE_CODER=codex:gpt-6.3-astra' 'DELEGATE_ROLE_CODER_EFFORT=xhigh' | write_user_config
+run_delegate --role coder --fallback none
+assert_contains "the role effort reaches codex" 'model_reasoning_effort="xhigh"' "$(codex_argv)"
+run_delegate --role coder --fallback none --effort medium
+assert_contains "the command-line effort wins" 'model_reasoning_effort="medium"' "$(codex_argv)"
+
+it "passes --ignore-user-config only when the switch is on"
+printf '%s\n' 'DELEGATE_ROLE_FAST=codex:gpt-6.3-astra' | write_user_config
+run_delegate --role fast --fallback none
+assert_eq "no --ignore-user-config by default" "" "$(grep -x -- '--ignore-user-config' "${LOGS}/codex.argv" 2>/dev/null)"
+printf '%s\n' 'DELEGATE_ROLE_FAST=codex:gpt-6.3-astra' 'DELEGATE_CODEX_IGNORE_USER_CONFIG=1' | write_user_config
+run_delegate --role fast --fallback none
+assert_contains "the switch skips the heavy user config" "--ignore-user-config" "$(codex_argv)"
+printf '%s\n' 'DELEGATE_ROLE_FAST=codex:gpt-6.3-astra' 'DELEGATE_CODEX_IGNORE_USER_CONFIG=0' | write_user_config
+run_delegate --role fast --fallback none
+assert_eq "0 keeps the user config" "" "$(grep -x -- '--ignore-user-config' "${LOGS}/codex.argv" 2>/dev/null)"
+
+it "keeps the session only with --keep-session and resumes without -C, -s or --ephemeral"
+printf '%s\n' 'DELEGATE_ROLE_FAST=codex:gpt-6.3-astra' | write_user_config
+run_delegate --role fast --fallback none --keep-session
+assert_eq "exit status" "0" "$RUN_RC"
+assert_eq "no --ephemeral when the session is kept" "" "$(grep -x -- '--ephemeral' "${LOGS}/codex.argv" 2>/dev/null)"
+run_delegate --role fast --fallback none --resume codex-sess-9
+assert_eq "resume exit status" "0" "$RUN_RC"
+assert_eq "the exec subcommand is used" "exec" "$(sed -n '1p' "${LOGS}/codex.argv")"
+assert_eq "then the resume verb" "resume" "$(sed -n '2p' "${LOGS}/codex.argv")"
+assert_contains "the session id is passed" "codex-sess-9" "$(codex_argv)"
+assert_contains "the sandbox travels through -c" 'sandbox_mode="workspace-write"' "$(codex_argv)"
+assert_contains "the effort still travels through -c" 'model_reasoning_effort="high"' "$(codex_argv)"
+assert_eq "resume rejects -s" "" "$(grep -x -- '-s' "${LOGS}/codex.argv" 2>/dev/null)"
+assert_eq "resume rejects -C" "" "$(grep -x -- '-C' "${LOGS}/codex.argv" 2>/dev/null)"
+assert_eq "resume rejects --ephemeral" "" "$(grep -x -- '--ephemeral' "${LOGS}/codex.argv" 2>/dev/null)"
+assert_contains "the prompt still arrives on stdin" "do the thing" "$(cat "${LOGS}/codex.stdin")"
+
+it "injects the dispatch protocol into the codex prompt by default and omits it on request"
+printf '%s\n' 'DELEGATE_ROLE_FAST=codex:gpt-6.3-astra' | write_user_config
+run_delegate --role fast --fallback none
+assert_contains "the protocol leads the prompt" "Non-interactive dispatch protocol" "$(cat "${LOGS}/codex.stdin")"
+run_delegate --role fast --fallback none --no-dispatch-protocol
+assert_not_contains "no protocol with the flag" "Non-interactive dispatch protocol" "$(cat "${LOGS}/codex.stdin")"
+
+it "rejects codex immediately when the binary is missing, even with preflight disabled"
+CODEXLESS_BIN="${FAKE_HOME}/bin-no-codex"
+mkdir -p "$CODEXLESS_BIN"
+ln -sf "${FAKE_HOME}/bin/claude" "${CODEXLESS_BIN}/claude"
+ln -sf "${FAKE_HOME}/bin/agy" "${CODEXLESS_BIN}/agy"
+ln -sf "${FAKE_HOME}/bin/agent" "${CODEXLESS_BIN}/agent"
+CODEXLESS_PATH=""
+IFS=':' read -r -a CODEXLESS_PARTS <<< "$PATH"
+for CODEXLESS_PART in "${CODEXLESS_PARTS[@]}"; do
+  [[ -x "${CODEXLESS_PART}/codex" ]] && continue
+  CODEXLESS_PATH+="${CODEXLESS_PATH:+:}${CODEXLESS_PART}"
+done
+CODEXLESS_PATH="${CODEXLESS_BIN}:${CODEXLESS_PATH}"
+printf '%s\n' 'DELEGATE_ROLE_FAST=codex:gpt-6.3-astra' 'DELEGATE_PREFLIGHT_TIMEOUT=0' | write_user_config
+only_proxy_env ""
+RUN_ENV+=("PATH=${CODEXLESS_PATH}")
+run_delegate --role fast --fallback coder
+assert_eq "exit status" "0" "$RUN_RC"
+assert_contains "claude fallback took over" "done by claude" "$(json_field result "$OUT")"
+assert_eq "codex is never launched" "" "$(codex_argv)"
+assert_contains "reason names the missing binary" "codex CLI not found in PATH" "$(run_log)"
+
+it "refuses to start codex when its loopback proxy is down and falls back"
+CODEX_DEAD_PORT="$(free_port)"
+printf '%s\n' 'DELEGATE_ROLE_FAST=codex:gpt-6.3-astra' 'DELEGATE_PREFLIGHT_TIMEOUT=5' | write_user_config
+only_proxy_env "http://127.0.0.1:${CODEX_DEAD_PORT}"
+run_delegate --role fast --fallback coder
+assert_eq "fallback exit status" "0" "$RUN_RC"
+assert_contains "claude took over" "done by claude" "$(json_field result "$OUT")"
+assert_eq "codex is never launched" "" "$(codex_argv)"
+assert_contains "reason names the dead proxy" "127.0.0.1:${CODEX_DEAD_PORT}" "$(run_log)"
+
+it "falls back to Claude Code on quota, auth and unsupported-model turn failures"
+printf '%s\n' 'DELEGATE_ROLE_FAST=codex:gpt-6.3-astra' | write_user_config
+for mode in quota_429 auth_error model_unsupported; do
+  export STUB_CODEX_MODE="$mode"
+  run_delegate --role fast --fallback coder
+  unset STUB_CODEX_MODE
+  assert_eq "exit status on $mode" "0" "$RUN_RC"
+  assert_contains "claude took over on $mode" "done by claude" "$(json_field result "$OUT")"
+done
+export STUB_CODEX_MODE=quota_429
+run_delegate --role fast --fallback none
+unset STUB_CODEX_MODE
+assert_eq "no-fallback exit status" "1" "$RUN_RC"
+assert_contains "the report keeps the quota reason" "usage limit reached" "$(report attempts 0 reason)"
+
+it "treats a nested error item as a warning when the turn completes"
+printf '%s\n' 'DELEGATE_ROLE_FAST=codex:gpt-6.3-astra' | write_user_config
+export STUB_CODEX_MODE=warning_then_ok
+run_delegate --role fast --fallback none
+unset STUB_CODEX_MODE
+assert_eq "exit status" "0" "$RUN_RC"
+assert_eq "the completed turn is a success" "done by codex" "$(json_field result "$OUT")"
+assert_contains "normalized as a success" '"is_error": false' "$(cat "$OUT")"
+
+it "extracts a top-level codex error event and falls back"
+printf '%s\n' 'DELEGATE_ROLE_FAST=codex:gpt-6.3-astra' | write_user_config
+export STUB_CODEX_MODE=error_event
+run_delegate --role fast --fallback coder
+unset STUB_CODEX_MODE
+assert_eq "fallback exit status" "0" "$RUN_RC"
+assert_contains "claude took over" "done by claude" "$(json_field result "$OUT")"
+assert_contains "the saved codex output carries the error" "503 service unavailable" "$(cat "${WORK}/out.failed-fast.json")"
+
+it "reports a non-JSON codex crash and stops without fallback"
+printf '%s\n' 'DELEGATE_ROLE_FAST=codex:gpt-6.3-astra' | write_user_config
+export STUB_CODEX_MODE=non_json
+run_delegate --role fast --fallback coder
+unset STUB_CODEX_MODE
+assert_eq "exit status" "1" "$RUN_RC"
+assert_eq "claude fallback is never launched" "0" "$(call_count claude)"
+assert_contains "the report names the crash" "failed to parse codex config" "$(report attempts 0 reason)"
+
+it "agy-codex-deepseek profile: architect skips the same-channel heavy hop and falls back to claude fast with medium effort"
+cp "${SKILL_DIR}/profiles/agy-codex-deepseek.env" "$USER_CFG_FILE"
+export STUB_CODEX_MODE=quota_429
+run_delegate --role architect
+unset STUB_CODEX_MODE
+assert_eq "exit status" "0" "$RUN_RC"
+assert_contains "claude took over" "done by claude" "$(json_field result "$OUT")"
+assert_contains "the identical codex heavy hop is skipped" "Skipping 'heavy'" "$(run_log)"
+assert_eq "fast's configured effort is used" "medium" "$(effort_value_passed_to_claude)"
+
+it "agy-codex-deepseek profile: coder falls back to codex heavy on quota 429"
+cp "${SKILL_DIR}/profiles/agy-codex-deepseek.env" "$USER_CFG_FILE"
+export STUB_CLAUDE_MODE=quota_429
+run_delegate --role coder
+unset STUB_CLAUDE_MODE
+assert_eq "exit status" "0" "$RUN_RC"
+assert_contains "codex heavy took over" "done by codex" "$(json_field result "$OUT")"
+
+it "runs codex inside --worktree and records worktree_path"
+printf '%s\n' 'DELEGATE_ROLE_CODER=codex:gpt-6.3-astra' | write_user_config
+LANE_CODEX="lane-codex-$RANDOM"
+WT_CODEX="${WT_BASE}/${LANE_CODEX}"
+run_delegate --role coder --fallback none --worktree --worktree-name "$LANE_CODEX"
+assert_eq "exit status" "0" "$RUN_RC"
+assert_eq "worktree_path lands in the output JSON" "$WT_CODEX" "$(json_field worktree_path "$OUT")"
+assert_eq "codex runs with -C pointing at the worktree" "$WT_CODEX" "$(codex_flag_value -C)"
+git -C "$WORK" worktree remove --force "$WT_CODEX" >/dev/null 2>&1 || true
 
 finish

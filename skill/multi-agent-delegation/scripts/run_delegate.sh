@@ -33,20 +33,23 @@ Options:
   --worktree-name <name> Name of the --worktree lane (default: an auto-generated one)
   --skip-worktree-setup  Do not run the project worktree setup hook after --worktree creates the
                          checkout; DELEGATE_SKIP_WORKTREE_SETUP=1 does the same
-  --test-cmd <cmd>       Test command prefixes Claude Code may run, comma-separated (default: from config or python3)
-  --effort <level>       Claude Code reasoning effort: low|medium|high|xhigh|max (default:
+  --test-cmd <cmd>       Test command prefixes the delegated harness may run, comma-separated
+                         (default: from config or python3)
+  --effort <level>       Reasoning effort for Claude Code (--effort) and Codex CLI
+                         (model_reasoning_effort): low|medium|high|xhigh|max (default:
                          DELEGATE_ROLE_<ROLE>_EFFORT, else DELEGATE_DEFAULT_EFFORT or high)
   --max-budget <usd>     Claude Code max budget in USD; 'none' or '0' disables the cap (default: from config or 1.00)
   --timeout <dur>        AGY print timeout (default: from config or 300s)
   --resume <session_id>  Resume an existing session/conversation ID to reuse context & cache
-  --keep-session         Keep Claude Code session on disk so follow-up turns can use --resume
+  --keep-session         Keep the harness session on disk (Claude Code / Codex) so follow-up turns
+                         can use --resume
   --session-id <uuid>    Pre-allocated Claude Code session ID; keeps the session on disk so a run
                          that timed out can be continued with --resume <uuid> (ignored with --resume)
   --fallback <targets>   Channels to try next on error/quota/disabled, comma-separated in order
                          (default: from config or fast; 'none' to disable)
-  --no-dispatch-protocol  Do not inject the non-interactive dispatch protocol into Claude Code or
-                         Cursor (no clarifying questions, safest assumption, final line STATUS:
-                         done|partial|blocked); DELEGATE_DISPATCH_PROTOCOL=0 does the same
+  --no-dispatch-protocol  Do not inject the non-interactive dispatch protocol into Claude Code,
+                         Cursor, or Codex (no clarifying questions, safest assumption, final line
+                         STATUS: done|partial|blocked); DELEGATE_DISPATCH_PROTOCOL=0 does the same
   --no-skills            Claude Code loads no skills or commands (--disable-slash-commands);
                          DELEGATE_NO_SKILLS=1 in config.env does the same
   --strict-mcp           Claude Code connects only the MCP servers of --mcp-config (--strict-mcp-config);
@@ -205,6 +208,19 @@ with handle:
                 args = payload.get("args") if isinstance(payload, dict) else {}
                 count += 1
                 last = " ".join("{} {}".format(name, pick_target(args)).split())[:90]
+        elif ev_type == "item.started":
+            # Codex JSONL: reasoning/agent messages are not tool work; command and file items are.
+            item = event.get("item")
+            if isinstance(item, dict):
+                item_type = item.get("type")
+                if item_type and item_type not in ("agent_message", "reasoning", "error"):
+                    target = pick_target(item)
+                    if not target and isinstance(item.get("changes"), list) and item["changes"]:
+                        first = item["changes"][0]
+                        if isinstance(first, dict):
+                            target = first.get("path") or ""
+                    count += 1
+                    last = " ".join("{} {}".format(item_type, target).split())[:90]
 if not count:
     show("started, no tool calls yet")
 show("{} tool call{}, last: {}".format(count, "" if count == 1 else "s", last))
@@ -309,6 +325,10 @@ CURSOR_AUTO_REVIEW=0
 if bool_enabled "${DELEGATE_CURSOR_AUTO_REVIEW:-0}"; then
   CURSOR_AUTO_REVIEW=1
 fi
+CODEX_IGNORE_USER_CONFIG=0
+if bool_enabled "${DELEGATE_CODEX_IGNORE_USER_CONFIG:-0}"; then
+  CODEX_IGNORE_USER_CONFIG=1
+fi
 # A flag on the command line wins; the config switch covers every run.
 SKIP_WORKTREE_SETUP=0
 if [[ "$CLI_SKIP_WORKTREE_SETUP" == "1" ]] || bool_enabled "${DELEGATE_SKIP_WORKTREE_SETUP:-0}"; then
@@ -320,6 +340,17 @@ case "$CURSOR_SANDBOX" in
   ""|enabled|disabled) ;;
   *)
     echo "Error: invalid DELEGATE_CURSOR_SANDBOX='${CURSOR_SANDBOX}' (expected enabled, disabled, or empty)." >&2
+    exit 2
+    ;;
+esac
+
+# Empty means "pick by role" (read-only for scout/architect, workspace-write otherwise). An explicit
+# override is still limited to the two safe sandboxes; danger-full-access is never an option here.
+CODEX_SANDBOX="${DELEGATE_CODEX_SANDBOX:-}"
+case "$CODEX_SANDBOX" in
+  ""|read-only|workspace-write) ;;
+  *)
+    echo "Error: invalid DELEGATE_CODEX_SANDBOX='${CODEX_SANDBOX}' (expected read-only, workspace-write, or empty)." >&2
     exit 2
     ;;
 esac
@@ -776,6 +807,16 @@ preflight_cursor() { # -> 0 to start agent, otherwise 1 with PREFLIGHT_REASON se
   ensure_loopback_proxy
 }
 
+preflight_codex() { # -> 0 to start codex, otherwise 1 with PREFLIGHT_REASON set
+  PREFLIGHT_REASON=""
+  if ! command -v codex >/dev/null 2>&1; then
+    PREFLIGHT_REASON="codex CLI not found in PATH"
+    return 1
+  fi
+  [[ "$PREFLIGHT_TIMEOUT" == "0" ]] && return 0
+  ensure_loopback_proxy
+}
+
 preflight_claude() { # <endpoint url> -> 0 to launch Claude Code, otherwise 1 with PREFLIGHT_REASON set
   local url="$1"
   local rc=0
@@ -837,6 +878,15 @@ import json, sys
 result = None
 last_error = None
 non_json = []
+# Codex JSONL (`codex exec --json`) has no top-level result event; it reports a thread, items and
+# a final turn. These are folded into the same result shape Claude Code and Cursor emit.
+codex_seen = False
+codex_turn_completed = False
+codex_turn_error = ""
+codex_last_message = ""
+codex_final_answer = ""
+codex_usage = None
+thread_id = ""
 try:
     with open(sys.argv[1], encoding="utf-8", errors="ignore") as handle:
         for line in handle:
@@ -848,14 +898,53 @@ try:
                 continue
             if not isinstance(event, dict):
                 continue
-            if event.get("type") == "result":
+            ev_type = event.get("type")
+            if ev_type == "result":
                 result = event
-            if event.get("type") == "error" or event.get("is_error") is True:
+            if ev_type == "error" or event.get("is_error") is True:
+                last_error = event
+            if ev_type == "thread.started":
+                thread_id = event.get("thread_id") or ""
+                codex_seen = True
+            elif ev_type in ("turn.started", "turn.completed", "turn.failed", "item.started", "item.completed"):
+                codex_seen = True
+                if ev_type == "turn.completed":
+                    codex_turn_completed = True
+                    codex_usage = event.get("usage")
+                elif ev_type == "turn.failed":
+                    error = event.get("error")
+                    codex_turn_error = (error.get("message") or "") if isinstance(error, dict) else ""
+                elif ev_type == "item.completed":
+                    item = event.get("item")
+                    if isinstance(item, dict) and item.get("type") == "agent_message":
+                        text = item.get("text") or ""
+                        codex_last_message = text
+                        if item.get("phase") == "final_answer":
+                            codex_final_answer = text
+            if ev_type == "error":
+                # A top-level error is fatal. An `error` item nested under item.completed is only a
+                # model-metadata warning and must not fail an otherwise completed turn.
+                message = event.get("message") or str(event.get("error") or "")
+                codex_turn_error = message or codex_turn_error
                 last_error = event
 except OSError:
     pass
 if result is not None:
     json.dump(result, sys.stdout, ensure_ascii=False)
+elif codex_seen and codex_turn_error and not codex_turn_completed:
+    payload = {"type": "result", "subtype": "error", "is_error": True,
+               "error": codex_turn_error, "result": codex_turn_error}
+    if thread_id:
+        payload["session_id"] = thread_id
+    json.dump(payload, sys.stdout, ensure_ascii=False)
+elif codex_seen and (codex_turn_completed or codex_final_answer or codex_last_message):
+    payload = {"type": "result", "subtype": "success", "is_error": False,
+               "result": codex_final_answer or codex_last_message}
+    if thread_id:
+        payload["session_id"] = thread_id
+    if isinstance(codex_usage, dict):
+        payload["usage"] = codex_usage
+    json.dump(payload, sys.stdout, ensure_ascii=False)
 elif last_error is not None:
     json.dump(last_error, sys.stdout, ensure_ascii=False)
 elif non_json:
@@ -1054,8 +1143,49 @@ ${prompt}"
       extract_result "$events_path" > "$out_path"
       return "$rc"
       ;;
+    codex)
+      if ! preflight_codex; then
+        echo "[PREFLIGHT] ${PREFLIGHT_REASON}; not starting codex." >&2
+        return 1
+      fi
+      local codex_sandbox="$CODEX_SANDBOX"
+      if [[ -z "$codex_sandbox" ]]; then
+        if [[ "$mode" == "plan" || "$mode" == "ask" ]]; then
+          codex_sandbox="read-only"
+        else
+          codex_sandbox="workspace-write"
+        fi
+      fi
+      # The prompt goes in on stdin because both forms end with `-`; the brief may start with `-`.
+      local prompt_file="${out_path}.prompt.tmp"
+      if [[ "$DISPATCH_PROTOCOL" == "1" ]]; then
+        printf '%s\n\n%s\n' "$DISPATCH_PROMPT" "$BRIEF_CONTENT" > "$prompt_file"
+      else
+        printf '%s\n' "$BRIEF_CONTENT" > "$prompt_file"
+      fi
+      local events_path="${out_path}.events.jsonl"
+      rm -f "$events_path"
+      local args
+      if [[ -n "$resume_id" ]]; then
+        # `codex exec resume` rejects -C, -s and --ephemeral; the cd above sets the working root
+        # and the sandbox travels through -c.
+        args=(exec resume -m "$model" -c "sandbox_mode=\"${codex_sandbox}\"" -c "model_reasoning_effort=\"${EFFORT}\"" -c 'approval_policy="never"' --json --skip-git-repo-check)
+        [[ "$CODEX_IGNORE_USER_CONFIG" == "1" ]] && args+=(--ignore-user-config)
+        args+=("$resume_id" -)
+      else
+        args=(exec -m "$model" -s "$codex_sandbox" -c "model_reasoning_effort=\"${EFFORT}\"" -c 'approval_policy="never"' --json --skip-git-repo-check -C "$EXEC_DIR")
+        [[ "$CODEX_IGNORE_USER_CONFIG" == "1" ]] && args+=(--ignore-user-config)
+        [[ "$KEEP_SESSION" != "1" ]] && args+=(--ephemeral)
+        args+=(-)
+      fi
+      run_with_progress "${name} (codex:${model})" "$events_path" "$prompt_file" "$events_path" "$err_log" "${out_path}.pid" /usr/bin/time -p codex "${args[@]}"
+      local rc=$?
+      rm -f "$prompt_file"
+      extract_result "$events_path" > "$out_path"
+      return "$rc"
+      ;;
     *)
-      echo "Error: unsupported harness '${harness}' (supported: agy, claude, cursor)." >&2
+      echo "Error: unsupported harness '${harness}' (supported: agy, claude, cursor, codex)." >&2
       return 2
       ;;
   esac

@@ -22,6 +22,7 @@
 - **短命令 `delegate`**：`install.sh` 默认创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链；脚本用 `BASH_SOURCE` 逐级 `readlink` 解析真实路径（否则 `dirname` 会停在 `~/.local/bin`）。日常最简形态为 `delegate --role coder --brief <brief.md> --out <out.json>`（参数名固定为 `--brief` / `--out`，不要自造 `--brief-file` / `--prompt-file`；`--dir` 默认 `.`）；简报与输出优先放当前项目内（如 `.runtime/` 等忽略目录，或相对路径）。未安装软链时回退 `bash ~/.agents/.../run_delegate.sh`；守卫 Hook 同时放行 `delegate`、`~/.local/bin/delegate` 与 `bash <run_delegate.sh>` 三种写法。
 - **`agy-deepseek` Profile**：`scout` / `fast` / `coder` 全部绑定 `claude:sonnet`（Claude Code + GLM / DeepSeek 三方模型），只有 `heavy` / `architect` 回落 AGY；守卫策略 `deny`，原生 `self` / `inherit` / `flash` 一律拦截。重度只读调研走 `delegate --role scout`（零 Gemini 消耗），极轻快查才用 `flash_lite`，禁 `flash`；用户配置 `DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1` 可默认压缩启动开销，无需每次挂命令行。
 - **`agy-cursor-deepseek` Profile（三方协同）**：AGY Neon 主会话只做澄清、拆解与独立验收；`fast` / `coder` 绑定 `claude:sonnet`（DeepSeek 等 Anthropic 兼容端点，`fast` effort 为 `medium`，`coder` 默认 `high`）；`scout` / `heavy` / `architect` 绑定 `cursor:auto`。默认 `DELEGATE_DEFAULT_FALLBACK=heavy,fast` 构成对称降级：`cursor:auto` 的 `scout` 遇 429 时跳过同 `harness:model` 的 `heavy`，直接回退 `claude:sonnet` 的 `fast`；`coder` 的 `claude:sonnet` 遇 429 时回退 `cursor:auto` 的 `heavy`。守卫策略 `deny`，原生子代理一律拦截。
+- **`agy-codex-deepseek` Profile（Codex 攻坚）**：`scout` / `fast` / `coder` 绑定 `claude:sonnet`，`heavy` / `architect` 绑定 `codex:gpt-6.3-astra`；同样以 `DELEGATE_DEFAULT_FALLBACK=heavy,fast` 对称降级（codex 耗尽跳过同通道 `heavy` 回退 claude `fast`，claude 耗尽回退 codex `heavy`）。`DELEGATE_CODEX_IGNORE_USER_CONFIG=1` 跳过 Codex 用户配置里的重型 MCP/插件。
 
 ### 并行走道：`--worktree` / `--worktree-name`
 - `delegate --role coder --worktree`（可加 `--worktree-name <name>` 固定走道名）让该次执行在独立 git worktree 中进行：脚本先校验 `--dir` 是 git 仓库（否则立即报错退出），从 `HEAD` 建立**分离检出**，路径固定为 `${TMPDIR:-/tmp}/delegate-worktrees/<repo_basename>/<name>`（省略 `<name>` 时自动生成），stderr 打一行 `[DELEGATE] worktree: <path>`，并在输出 JSON 中附 `worktree_path` 字段（失败报告同样携带）。
@@ -72,6 +73,14 @@
 - **`~/.gemini/config/skills.json` 里的目录必须写绝对路径**：写成 `~/.agents/skills` 时 AGY 每次重载 skill 都报 `must be an absolute path`，`multi-agent-delegation` 不会被当成 skill 加载，主会话只能靠规则里的路径手动去读 SKILL.md。
 - **原生子代理的 `Model` 只有四个别名**：`inherit`（主会话当前模型）、`flash_lite`（gemini-3.5-flash-lite）、`flash`（Hydrogen 高思考档）、`pro`（Hydrogen 更高思考档）。
 - **权限规则是 `command(<前缀>)`**：每次点「始终允许」存下的是整条命令，简报路径一变就要重新确认；用前缀规则或守卫 Hook（见第 6 节）才能一次解决。
+
+### Codex CLI (`codex`)
+- **登录**：`codex login` 把登录态写进 `~/.codex/auth.json`；`--ignore-user-config` 只跳过 `config.toml` 里的 MCP/插件，不会丢登录态，脚本默认在 `DELEGATE_CODEX_IGNORE_USER_CONFIG=1` 时传入它。
+- **按角色沙箱**：`scout` / `architect` 自动用 `-s read-only`，其余角色用 `-s workspace-write`；`DELEGATE_CODEX_SANDBOX` 只能在两者间显式覆写，脚本拒绝 `danger-full-access`，也从不使用 `--dangerously-bypass-approvals-and-sandbox` / `--dangerously-bypass-hook-trust`。
+- **思考档位**：`DELEGATE_ROLE_<ROLE>_EFFORT` 经 `-c model_reasoning_effort="..."` 透传（`--effort` 最高优先）；`gpt-6.3-astra` 在简单侦察/小活上建议用 `low` / `medium`，避免默认思考档拖慢或烧额度。
+- **无人值守**：固定传 `-c approval_policy="never"` 与 `--skip-git-repo-check`；默认 `--ephemeral` 不落会话，`--keep-session` 去掉它，`--resume <thread_id>` 走 `codex exec resume`（该子命令不支持 `-C` / `-s` / `--ephemeral`，目录靠 `cd`、沙箱靠 `-c sandbox_mode="..."`）。
+- **JSONL 规范化与进度**：`codex exec --json` 没有顶层 `result`；脚本从 `thread.started` 取 `session_id`、从 `final_answer` 的 `agent_message` 取结果、从 `turn.completed` 取 `usage`，并把 `turn.failed` / 顶层 `error` 归一成 `is_error:true`。`item.started` 的 `command_execution` / 文件变更驱动心跳；嵌套在 `item.completed` 里的 `error` 只是非致命警告，不会误判失败。
+- **预检**：`preflight_codex` 与 Cursor 对称——无论 `DELEGATE_PREFLIGHT_TIMEOUT` 是否为 `0` 都先查 `codex` 二进制，再检查本地回环代理；配额、认证、不支持模型等 `turn.failed` 按通道错误触发降级。
 
 ### Cursor Agent CLI (`agent`)
 - `-p --trust` 且不加 `--force` 时受 `~/.cursor/cli-config.json` allowlist 约束：若未在 `permissions.allow` 中放行测试命令，只能改代码、由主会话另派 `coder` 跑测；**实机已验证**在 `~/.cursor/cli-config.json` 放行 `Shell(python3)`、`Shell(git status)` 等安全白名单并搭配 `DELEGATE_CURSOR_SANDBOX=enabled` 后，Cursor `heavy` 可直接执行只读 Git 与单测自验。

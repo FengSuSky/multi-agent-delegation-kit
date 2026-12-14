@@ -12,7 +12,8 @@ Options:
   --with-rules          Also idempotently inject delegation rules into ~/.gemini/AGENTS.md and ~/.claude/CLAUDE.md
   --with-prompts        Also install the full prompt templates from prompts/ into ~/.gemini/AGENTS.md and ~/.claude/CLAUDE.md (backs up existing files)
   --with-hooks          Also install the AGY PreToolUse guard hook into ~/.gemini/config/hooks.json (backs up, keeps other hooks)
-  --profile <name>      Initialize user config from a built-in profile (agy-cursor-deepseek | agy-deepseek)
+  --profile <name>      Initialize user config from a built-in profile
+                        (agy-codex-deepseek | agy-cursor-deepseek | agy-deepseek)
   --init-project <dir>  Also scaffold <dir>/.agents/delegation/{config.env,overrides.md} if missing
   --dry-run             Preview all actions without modifying any files
   -h, --help            Show this help
@@ -58,7 +59,7 @@ if [[ -n "$PROFILE_NAME" && ! -f "${SKILL_SRC}/profiles/${PROFILE_NAME}.env" ]];
 fi
 
 echo "==> Checking available agent CLIs on this machine:"
-for bin in agy claude agent; do
+for bin in agy claude agent codex; do
   if command -v "$bin" >/dev/null 2>&1; then
     echo "  [OK]      $bin -> $(command -v "$bin")"
   else

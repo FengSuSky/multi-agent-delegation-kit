@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Fake OpenAI Codex CLI for tests: logs one line per call, records the last argv and stdin,
+# then behaves as $STUB_CODEX_MODE. Emits the same JSONL shapes as `codex exec --json`
+# (codex-cli 0.177.4): thread/turn/item events and a final turn.completed with usage.
+LOG_DIR="${STUB_LOG_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p "$LOG_DIR"
+printf '%s\n' "${*//$'\n'/⏎}" >> "${LOG_DIR}/codex.calls"
+printf '%s\n' "$@" > "${LOG_DIR}/codex.argv"
+cat > "${LOG_DIR}/codex.stdin"
+
+# The first $STUB_CODEX_FAIL_CALLS calls fail the way Codex does when the account is out of quota.
+if [[ "$(wc -l < "${LOG_DIR}/codex.calls" | tr -d ' ')" -le "${STUB_CODEX_FAIL_CALLS:-0}" ]]; then
+  printf '%s\n' '{"type":"thread.started","thread_id":"codex-thread-fail"}'
+  printf '%s\n' '{"type":"turn.started"}'
+  printf '%s\n' '{"type":"turn.failed","error":{"message":"429 Too Many Requests: usage limit reached for this account"}}'
+  exit 1
+fi
+
+case "${STUB_CODEX_MODE:-ok}" in
+  ok)
+    printf '%s\n' '{"type":"thread.started","thread_id":"codex-thread-1"}'
+    printf '%s\n' '{"type":"turn.started"}'
+    printf '%s\n' '{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"ls -la","status":"in_progress"}}'
+    # $STUB_CODEX_SLEEP holds the run open between events so a test can watch the heartbeat.
+    [[ -z "${STUB_CODEX_SLEEP:-}" ]] || sleep "${STUB_CODEX_SLEEP}"
+    printf '%s\n' '{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"ls -la","aggregated_output":"app.py","exit_code":0,"status":"completed"}}'
+    printf '%s\n' '{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"working on it","phase":"commentary"}}'
+    printf '%s\n' '{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"done by codex","phase":"final_answer"}}'
+    printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":120,"cached_input_tokens":40,"output_tokens":25,"reasoning_output_tokens":8}}'
+    ;;
+  warning_then_ok)
+    # A nested error item is only a model-metadata warning; the turn still completes successfully.
+    printf '%s\n' '{"type":"thread.started","thread_id":"codex-thread-warn"}'
+    printf '%s\n' '{"type":"turn.started"}'
+    printf '%s\n' '{"type":"item.completed","item":{"id":"item_warn","type":"error","message":"unknown model metadata, falling back to defaults"}}'
+    printf '%s\n' '{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"done by codex","phase":"final_answer"}}'
+    printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":90,"output_tokens":20}}'
+    ;;
+  quota_429)
+    printf '%s\n' '{"type":"thread.started","thread_id":"codex-thread-q"}'
+    printf '%s\n' '{"type":"turn.started"}'
+    printf '%s\n' '{"type":"turn.failed","error":{"message":"429 Too Many Requests: usage limit reached for this account"}}'
+    exit 1
+    ;;
+  auth_error)
+    printf '%s\n' '{"type":"thread.started","thread_id":"codex-thread-a"}'
+    printf '%s\n' '{"type":"turn.started"}'
+    printf '%s\n' '{"type":"turn.failed","error":{"message":"401 Unauthorized: not logged in, run codex login"}}'
+    exit 1
+    ;;
+  model_unsupported)
+    printf '%s\n' '{"type":"thread.started","thread_id":"codex-thread-m"}'
+    printf '%s\n' '{"type":"turn.started"}'
+    printf '%s\n' '{"type":"turn.failed","error":{"message":"400 invalid model: model gpt-6.3-astra is not supported"}}'
+    exit 1
+    ;;
+  error_event)
+    printf '%s\n' '{"type":"thread.started","thread_id":"codex-thread-e"}'
+    printf '%s\n' '{"type":"turn.started"}'
+    printf '%s\n' '{"type":"error","message":"API Error: 503 service unavailable"}'
+    exit 1
+    ;;
+  non_json)
+    echo "Error: failed to parse codex config" >&2
+    exit 1
+    ;;
+  *)
+    echo "stub codex: unknown STUB_CODEX_MODE=${STUB_CODEX_MODE}" >&2
+    exit 99
+    ;;
+esac

@@ -175,7 +175,8 @@ DEFAULTS = {
     "DELEGATE_ROLE_HEAVY_API_KEY_ENV": "",
     "DELEGATE_ROLE_ARCHITECT_BASE_URL": "",
     "DELEGATE_ROLE_ARCHITECT_API_KEY_ENV": "",
-    # Optional per-role Claude Code reasoning effort; empty falls back to DELEGATE_DEFAULT_EFFORT.
+    # Optional per-role reasoning effort for Claude Code (`--effort`) and Codex CLI
+    # (`-c model_reasoning_effort=...`); empty falls back to DELEGATE_DEFAULT_EFFORT.
     "DELEGATE_ROLE_SCOUT_EFFORT": "",
     "DELEGATE_ROLE_FAST_EFFORT": "",
     "DELEGATE_ROLE_CODER_EFFORT": "",
@@ -195,6 +196,11 @@ DEFAULTS = {
     # DELEGATE_SKIP_WORKTREE_SETUP=1 turns that off.
     "DELEGATE_CURSOR_SANDBOX": "",
     "DELEGATE_CURSOR_AUTO_REVIEW": "0",
+    # Codex CLI sandbox: empty picks read-only for scout/architect and workspace-write for the rest;
+    # explicit values are limited to read-only | workspace-write. Ignoring the user config skips
+    # heavy MCP/plugin entries from ~/.codex/config.toml but keeps the auth.json login.
+    "DELEGATE_CODEX_SANDBOX": "",
+    "DELEGATE_CODEX_IGNORE_USER_CONFIG": "0",
     "DELEGATE_SKIP_WORKTREE_SETUP": "0",
     # Preflight: seconds to wait for the endpoint (0 disables); optional command that brings a
     # loopback proxy or tunnel back when it is down.
@@ -359,6 +365,8 @@ for k in [
     "DELEGATE_STRICT_MCP",
     "DELEGATE_CURSOR_SANDBOX",
     "DELEGATE_CURSOR_AUTO_REVIEW",
+    "DELEGATE_CODEX_SANDBOX",
+    "DELEGATE_CODEX_IGNORE_USER_CONFIG",
     "DELEGATE_SKIP_WORKTREE_SETUP",
     "DELEGATE_PREFLIGHT_TIMEOUT",
     "DELEGATE_PROXY_ENSURE_CMD",

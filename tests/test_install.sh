@@ -204,4 +204,20 @@ test_cmd_line="$(grep '^DELEGATE_DEFAULT_TEST_CMD=' "$USER_CFG")"
 assert_contains "local tests are whitelisted" "npm test" "$test_cmd_line"
 assert_not_contains "push is never whitelisted" "git push" "$test_cmd_line"
 
+it "recognizes the agy-codex-deepseek profile on a dry run"
+rm -f "$USER_CFG"
+install_kit --skill-only --profile agy-codex-deepseek --dry-run
+assert_eq "exit status" "0" "$INSTALL_RC"
+assert_contains "dry run announces the profile" "from profile 'agy-codex-deepseek'" "$(cat "$LOG")"
+
+it "writes the agy-codex-deepseek profile into user config on first install"
+install_kit --skill-only --profile agy-codex-deepseek
+assert_eq "exit status" "0" "$INSTALL_RC"
+assert_contains "scout runs on Claude Code" "DELEGATE_ROLE_SCOUT=claude:sonnet" "$(cat "$USER_CFG")"
+assert_contains "coder runs on Claude Code" "DELEGATE_ROLE_CODER=claude:sonnet" "$(cat "$USER_CFG")"
+assert_contains "heavy runs on Codex" "DELEGATE_ROLE_HEAVY=codex:gpt-6.3-astra" "$(cat "$USER_CFG")"
+assert_contains "architect runs on Codex" "DELEGATE_ROLE_ARCHITECT=codex:gpt-6.3-astra" "$(cat "$USER_CFG")"
+assert_contains "codex skips the heavy user config" "DELEGATE_CODEX_IGNORE_USER_CONFIG=1" "$(cat "$USER_CFG")"
+assert_contains "guard denies inherit subagents" "DELEGATE_INHERIT_SUBAGENT=deny" "$(cat "$USER_CFG")"
+
 finish

@@ -3,7 +3,7 @@ name: multi-agent-delegation
 description: >-
   Orchestrate cost-effective, high-quality multi-agent software development by routing
   subtasks by universal roles (scout, fast, coder, heavy, architect) across heterogeneous
-  harnesses (AGY, Claude Code with GLM/DeepSeek/Kimi/MiniMax endpoints, Cursor) with
+  harnesses (AGY, Claude Code with GLM/DeepSeek/Kimi/MiniMax endpoints, Cursor, OpenAI Codex CLI) with
   user/project layered config, an AGY guard hook that keeps the primary model orchestrating,
   preflight checks, multi-hop fallback with structured failure reports, progress heartbeats, and session reuse.
   Use when delegating implementation, parallel subtasks, codebase research, full test/eval runs,
@@ -37,7 +37,7 @@ description: >-
   4. 用户级核心 MD：`~/.gemini/AGENTS.md`、`~/.claude/CLAUDE.md`
 - **切换订阅组合 Profile**：
   ```bash
-  # 查看内置组合方案（agy-cursor-deepseek / agy-deepseek）
+  # 查看内置组合方案（agy-codex-deepseek / agy-cursor-deepseek / agy-deepseek）
   bash ~/.agents/skills/multi-agent-delegation/scripts/load_config.sh --list-profiles
   # 应用方案到用户级配置（加 --force 覆盖已有）
   bash ~/.agents/skills/multi-agent-delegation/scripts/load_config.sh --use-profile agy-cursor-deepseek --force
@@ -45,7 +45,8 @@ description: >-
 - **短命令 `delegate`（优先使用）**：`install.sh` 默认创建 `~/.local/bin/delegate` → `~/.agents/skills/multi-agent-delegation/scripts/run_delegate.sh` 软链。确认 `~/.local/bin` 在 `PATH` 后，下文所有 `bash ~/.agents/.../run_delegate.sh` 示例均可简写为 `delegate`；未安装软链时回退长命令，参数完全一致（脚本会逐级解析软链定位自身目录）。
 - **脚本自动生效**：`run_delegate.sh` 安全解析 `config.env`（不执行任意 shell 代码），自动应用角色绑定（`harness:model`）、Claude 多国产端点（`*_BASE_URL` / `*_API_KEY_ENV`）、禁用 Harness/角色自动分流与默认参数。
 - **Cursor CLI 增强支持**：`cursor` 通道默认以 `--output-format stream-json` 流式输出并接入进度心跳（解析 `tool_call` 事件，同样支持 `delegate --progress <out.json>`）；启动前 `preflight_cursor` 先检查 `agent` 二进制（缺失立即失败并允许降级，`DELEGATE_PREFLIGHT_TIMEOUT=0` 也不跳过），再检查本地回环代理，必要时用 `DELEGATE_PROXY_ENSURE_CMD` 拉起隧道后重试；`scout` 角色自动透传 `--mode ask`（只读），`architect` 自动透传 `--mode plan`；在 `config.env` 中配置 `DELEGATE_CURSOR_SANDBOX=enabled|disabled` 可透传 `--sandbox`，配置 `DELEGATE_CURSOR_AUTO_REVIEW=1` 可透传 `--auto-review`（默认关闭）。默认把 `DISPATCH_PROTOCOL` 拼接到简报头部（`--no-dispatch-protocol` / `DELEGATE_DISPATCH_PROTOCOL=0` 关闭），并用 `-- "$prompt"` 传参，`---` / `-` 开头的简报不会被当成选项；`agent` 异常退出且没有 `result` 事件时，从 `events.jsonl` 提取最后一条 error 事件或非 JSON 报错尾部写入输出，登录失效（`not logged in` / `login required` 等）按通道错误触发降级。
-- **按角色覆写 reasoning effort**：`config.env` 可写 `DELEGATE_ROLE_<ROLE>_EFFORT`（`SCOUT` / `FAST` / `CODER` / `HEAVY` / `ARCHITECT`，取值 `low|medium|high|xhigh|max`）为不同角色单独设置 Claude Code 的 `--effort`，例如 `DELEGATE_ROLE_SCOUT_EFFORT=low`。优先级：`--effort` > 项目级角色值 > 用户级角色值 > 项目级 `DELEGATE_DEFAULT_EFFORT` > 用户级 `DELEGATE_DEFAULT_EFFORT` > `high`；未设置的角色自动回退默认值。`--fallback` 降级时按当前尝试的目标角色重新解析（显式 `--effort` 仍最高优先），`--resolve-only` / `--show-config` 可查看实际生效值。
+- **Codex CLI 增强支持**：`codex` 通道以 `codex exec --json` 流式输出并接入进度心跳（解析 `item.started` 的 `command_execution` / 文件变更，同样支持 `delegate --progress <out.json>`）；启动前 `preflight_codex` 先检查 `codex` 二进制（缺失立即失败并允许降级，`DELEGATE_PREFLIGHT_TIMEOUT=0` 也不跳过），再检查本地回环代理。沙箱按角色自动收紧：`scout` / `architect` 用 `-s read-only`，其余用 `-s workspace-write`，`DELEGATE_CODEX_SANDBOX` 仅允许在这两者之间显式覆写（`danger-full-access` 一律拒绝）；`DELEGATE_ROLE_<ROLE>_EFFORT` 经 `-c model_reasoning_effort="..."` 透传，并以 `-c approval_policy="never"` 保证无人值守。默认 `--ephemeral` 不落会话，`--keep-session` 去除此参数，`--resume <id>` 走 `codex exec resume`（不支持 `-C` / `-s` / `--ephemeral`，目录由 `cd` 设置、沙箱经 `-c sandbox_mode="..."` 透传）；`DELEGATE_CODEX_IGNORE_USER_CONFIG=1` 追加 `--ignore-user-config`，跳过 `~/.codex/config.toml` 里的重型 MCP/插件但保留 `auth.json` 登录态。`turn.failed`（配额/认证/不支持模型）与顶层 `error` 规范化后触发降级，嵌套在 `item.completed` 里的 `error` 只当非致命警告。
+- **按角色覆写 reasoning effort**：`config.env` 可写 `DELEGATE_ROLE_<ROLE>_EFFORT`（`SCOUT` / `FAST` / `CODER` / `HEAVY` / `ARCHITECT`，取值 `low|medium|high|xhigh|max`）为不同角色单独设置 Claude Code 的 `--effort`（Codex 则透传为 `model_reasoning_effort`），例如 `DELEGATE_ROLE_SCOUT_EFFORT=low`。优先级：`--effort` > 项目级角色值 > 用户级角色值 > 项目级 `DELEGATE_DEFAULT_EFFORT` > 用户级 `DELEGATE_DEFAULT_EFFORT` > `high`；未设置的角色自动回退默认值。`--fallback` 降级时按当前尝试的目标角色重新解析（显式 `--effort` 仍最高优先），`--resolve-only` / `--show-config` 可查看实际生效值。
 - **配置写法**：`config.env` 支持行内注释，但 `#` 前必须留空白（`KEY=value  # 说明`）；`none` / `0` 表示不设对应限制（如 `DELEGATE_DEFAULT_MAX_BUDGET=none`）。
 - **AGY 守卫 Hook（用机制落实路由，而不只靠文字约定）**：`bash install.sh --with-hooks` 把 `guard_subagent.py` 装进 `~/.gemini/config/hooks.json`，对 `invoke_subagent` 与 `run_command` 生效：
   - `Model="inherit"`（让子代理跑在主模型上）默认被**自动改写**为 `flash`（`DELEGATE_INHERIT_SUBAGENT=rewrite`）；`allow` 关闭。Prompt 里带 `[allow-inherit]` 可放行。
@@ -81,11 +82,12 @@ description: >-
 | **纯只读分析**：代码地图、大日志/测试报告根因定位、大快照 diff 摘要、文档盘点 | `scout`（或原生 `research` subagent） | 极快、极便宜、隔离大输出只回 5–10 行摘要（AGY 内用 `invoke_subagent(TypeName="research", Model="flash_lite")`，需要推理时用 `flash`；脚本通道为 AGY Hydrogen-low / DeepSeek-Chat）。**明文禁止**派原生 `research` 跑需要本地端口或家目录配置的测试套件（只读无网沙盒会报 `fetch failed` / `EPERM` 或悬挂句柄） |
 | 细微杂活、补单个单测、中小型确定性改动 | `fast`（或原生 `flash` subagent） | 低成本 + 终端可自验。**`fast` 级的判定标准：一两个文件、不需要先读代码定位、一轮就能改完自验**，超出任一条就是 `coder`。AGY 内用 `invoke_subagent(TypeName="self", Model="flash", Workspace="share")`（守卫为 `deny` 时会被拦截，改走 `coder`）；脚本通道为 AGY Hydrogen / DeepSeek-Chat |
 | **统一 Act 执行通道**：多文件实现 + 自测闭环、**全量测试/评测跑批与失败排查**、**常规 Git 整理与收尾**（`git status` / `git diff --stat`、白名单精准 `git add`、分批 `git commit`、仅授权时 `git push`） | `coder` | 强 Harness（Claude Code）× 高性价比模型（智谱 GLM / Kimi / DeepSeek / MiniMax 等） |
-| `coder` 连续 2–3 轮自修仍不绿（熔断升级） | `heavy` | 稀缺旗舰编程模型攻坚（Sonnet / GLM-5.4 / Cursor 等） |
-| 高风险架构、棘手权衡（只读联合决策） | `architect` | 最强推理旗舰 + 只读 Plan 模式（Opus / Neon 等），由主会话先提炼高密度上下文 |
+| `coder` 连续 2–3 轮自修仍不绿（熔断升级） | `heavy` | 稀缺旗舰编程模型攻坚（Sonnet / GLM-5.4 / Cursor / Codex `gpt-6.3-astra` 等） |
+| 高风险架构、棘手权衡（只读联合决策） | `architect` | 最强推理旗舰 + 只读 Plan 模式（Opus / Neon / Codex `gpt-6.3-astra` 等），由主会话先提炼高密度上下文 |
 | 异构交叉 Review | 跨模型家族互审 | 绝不让写代码的同源模型自审（例如 GLM/DeepSeek 写的 → 主会话或 Sonnet 审） |
 
 > 注：
+> - **Codex 攻坚（`agy-codex-deepseek` Profile）**：AGY Neon 主会话只做澄清、拆解与独立验收；`scout` / `fast` / `coder` 绑定 `claude:sonnet`（`scout` 用 `low`、`fast` 用 `medium`、`coder` 默认 `high`）；`heavy` 与 `architect` 绑定 `codex:gpt-6.3-astra`，分别负责 2–3 轮熔断攻坚和只读计划红队讨论 + 异构 Review。`DELEGATE_DEFAULT_FALLBACK=heavy,fast` 对称回退：codex 耗尽时跳过同通道 `heavy`、直接回退 `claude:sonnet` 的 `fast`；`claude:sonnet` 耗尽时回退 codex 的 `heavy`。`DELEGATE_CODEX_IGNORE_USER_CONFIG=1` 跳过 Codex 用户配置里的重型 MCP/插件，保留登录态。
 > - **三方协同（`agy-cursor-deepseek` Profile）**：AGY Neon 主会话只做需求澄清、任务拆解与独立验收；`fast` / `coder` 绑定 Claude Code + DeepSeek（`fast` 用 `medium` effort，`coder` 默认 `high`）；`scout` / `heavy` / `architect` 绑定 Cursor `auto`（只读侦察、2–3 轮熔断攻坚、只读规划）。`DELEGATE_DEFAULT_FALLBACK=heavy,fast` 是对称回退：`cursor:auto` 耗尽时跳过同通道 `heavy`、直接回退 `claude:sonnet` 的 `fast`；`claude:sonnet` 耗尽时回退 `cursor:auto` 的 `heavy`。接力剧本：Neon 澄清拆解 → `scout` 只读定位 → `coder` 实现自测 → 2–3 轮不绿升级 `heavy` → Neon 独立验收，高风险取舍交给 `architect`。
 > - **极限省 Gemini 方案（`agy-deepseek` Profile）**：`scout` / `fast` / `coder` 全部绑定 Claude Code + 三方模型，只有 `heavy` / `architect` 回落 AGY。重度只读调研走 `delegate --role scout`（Claude Code + 三方模型，零 Gemini 消耗），极轻快查仅用 `invoke_subagent(TypeName="research", Model="flash_lite")`，禁 `flash`；用户配置 `DELEGATE_NO_SKILLS=1` / `DELEGATE_STRICT_MCP=1` 可默认压缩启动开销，无需在命令行重复传参。
 > - **`/swarm` 边界**：日常路由仍走 `scout` / `coder`（原生 swarm 开销大）；在 Antigravity 中遇到**大型跨模块改造**（多模块并行、长周期）时，主动建议用户改用 `/swarm` 编排。
@@ -113,7 +115,7 @@ description: >-
    - 嵌套 `agy` 依赖的本机代理不通时直接给出原因；可配 `DELEGATE_PROXY_ENSURE_CMD` 让脚本先把隧道拉起来。
    - headless 的 `agy -p --mode plan` 无法审批工具，脚本会自动在简报前加上「不要调用任何工具」的约束。
 3. **输出文件始终是合法 JSON**：
-   - 成功：harness 自己的结果 JSON（看 `is_error`、`permission_denials`、`usage`）。
+   - 成功：harness 自己的结果 JSON（看 `is_error`、`permission_denials`、`usage`）。Codex 没有顶层 `result` 事件，脚本把 `turn.completed` / `final_answer` 规范化成同样的 `{"type":"result","is_error":false,"result","session_id","usage"}` 形状。
    - 全部失败：`{"status": "failed", "attempts": [{"target", "harness", "model", "exit_code", "reason"}], "next": "..."}`，每个失败通道的原始输出另存为 `*.failed-<target>.json`。agy 在 headless 下「工具被自动拒绝、没有输出」也算失败，不再以退出码 0 蒙混过去。
 4. **会话级通道熔断**：本会话内一旦观察到某渠道触发配额耗尽，剩余任务直接绕过该渠道；长期停用请写入 `~/.config/multi-agent-delegation/config.env` 的 `DELEGATE_DISABLED_HARNESSES` 或 `DELEGATE_DISABLED_PRESETS`。
 
@@ -126,7 +128,7 @@ description: >-
 1. **主会话原生 Subagent（首选）**：
    - `invoke_subagent` 返回 `conversationId`；同一主题的后续指令直接用 `send_message(Recipient=conversationId, Message=...)` 续接。
 2. **跨 CLI 会话复用（`run_delegate.sh`）**：
-   - 首轮预计会有多轮返工时，加 `--keep-session`（对 Claude Code 保留磁盘会话）；从输出 JSON 中提取 `conversation_id`（AGY）或 `session_id`（Claude Code / Cursor）。
+   - 首轮预计会有多轮返工时，加 `--keep-session`（对 Claude Code / Codex 保留磁盘会话）；从输出 JSON 中提取 `conversation_id`（AGY）或 `session_id`（Claude Code / Cursor / Codex，Codex 即 `thread_id`）。
    - 后续轮次传 `--resume <id>` 续接：
      ```bash
      delegate \
